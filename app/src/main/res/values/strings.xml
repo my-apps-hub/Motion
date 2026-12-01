@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Dreams Studio</string>
+    <string name="nav_gallery">Gallery</string>
+    <string name="tool_actions">Actions</string>
+    <string name="tool_adjustments">Adjustments</string>
+    <string name="tool_selection">Selection</string>
+    <string name="tool_transform">Transform</string>
+    <string name="tool_brush">Brush</string>
+    <string name="tool_smudge">Smudge</string>
+    <string name="tool_eraser">Eraser</string>
+    <string name="tool_layers">Layers</string>
+    <string name="tool_color">Color</string>
+    <string name="sidebar_modify">Modify</string>
+    <string name="sidebar_undo">Undo</string>
+    <string name="sidebar_redo">Redo</string>
+    <string name="timeline_pill">Timeline</string>
+    <string name="timeline_flipbook">Flipbook</string>
+    <string name="timeline_draw_fbf">Draw FBF</string>
+    <string name="timeline_motion">Motion</string>
+    <string name="timeline_perform">Perform</string>
+    <string name="timeline_onion">Onion</string>
+    <string name="timeline_quick_motion">Quick Motion</string>
+    <string name="timeline_easing">Easing</string>
+    <string name="export_title">Share &amp; Export</string>
+    <string name="gallery_title">Dreams Studio</string>
+    <string name="gallery_new_canvas">New Canvas</string>
+</resources>
