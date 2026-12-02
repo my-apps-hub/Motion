@@ -40,24 +40,31 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.domain.math.AnimationMath
+import com.example.domain.model.BackgroundMode
+import com.example.domain.model.BackgroundStyle
 import com.example.domain.model.DrawingGuideConfig
 import com.example.domain.model.DrawingGuideType
 import com.example.domain.model.KeyframeProperty
 import com.example.domain.model.KeyframeValue
+import com.example.domain.model.MotionPathDrawSession
 import com.example.domain.model.RevealMaskState
 import com.example.domain.model.RevealMaskType
 import com.example.domain.model.SecondaryMode
 import com.example.domain.model.SelectionShape
 import com.example.domain.model.SnapGuideLine
+import com.example.domain.model.SplitCanvasConfig
 import com.example.domain.model.SymmetryMode
 import com.example.domain.model.TimelineSheetMode
 import com.example.domain.model.TimelineWorkMode
 import com.example.domain.model.Track
 import com.example.domain.model.Transform2D
 import com.example.domain.model.TransformMode
+import com.example.domain.model.VisualABSession
 import com.example.engine.bitmap.BitmapLayerStore
+import com.example.engine.bitmap.SplitCanvasEngine
 import com.example.ui.studio.DreamsUiState
 import com.example.ui.theme.LocalProcreatePalette
+import com.example.ui.theme.ProcreateAudioGreen
 import com.example.ui.theme.ProcreateBlue
 import com.example.ui.theme.ProcreateKeyframeGold
 import com.example.ui.theme.ProcreatePerformRed
@@ -112,6 +119,13 @@ fun InteractiveStageCanvas(
     onMovePivot: (anchorX: Float, anchorY: Float) -> Unit,
     onDragMotionPathControl: (keyframeId: String, dx: Float, dy: Float) -> Unit,
     onUpdateRevealMask: ((RevealMaskState) -> RevealMaskState) -> Unit,
+    onMoveSplitLineHandle: (lineId: String, handleType: Int, normX: Float, normY: Float) -> Unit,
+    onUpdateGradientHandle: (isEnd: Boolean, normX: Float, normY: Float) -> Unit,
+    onBeginDrawMotionPath: (canvasX: Float, canvasY: Float) -> Unit,
+    onAppendDrawMotionPath: (canvasX: Float, canvasY: Float) -> Unit,
+    onFinishDrawMotionPath: () -> Unit,
+    onDragVisualABGhost: (isB: Boolean, dx: Float, dy: Float, scale: Float, rot: Float) -> Unit,
+    onSelectVisualABGhost: (isB: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalProcreatePalette.current
@@ -206,6 +220,11 @@ fun InteractiveStageCanvas(
                         var activeMotionCtrlKfId: String? = null
                         var draggingPivot = false
                         var activeMaskHandle = -1 // 0=center, 1=left, 2=right, 3=top, 4=bottom
+                        var activeSplitLineId: String? = null
+                        var activeSplitHandleType = -1 // 0=mid, 1=p1, 2=p2
+                        var activeGradientHandle = -1 // 0=start, 1=end
+                        var sketchingMotionPath = false
+                        var draggingVisualABGhost: Boolean? = null // false=A, true=B
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -249,6 +268,9 @@ fun InteractiveStageCanvas(
                                         if (state.secondaryMode == SecondaryMode.TRANSFORM) {
                                             val cDelta = screenDeltaToCanvasDelta(panDelta)
                                             onTransformDrag(cDelta.x, cDelta.y, zoomDelta, rotDelta, true)
+                                        } else if (state.visualABSession != null) {
+                                            val cDelta = screenDeltaToCanvasDelta(panDelta)
+                                            onDragVisualABGhost(state.visualABSession.activeGhostIsB, cDelta.x, cDelta.y, zoomDelta, rotDelta)
                                         } else if (state.isPerformRecording || (state.timelineSheetMode == TimelineSheetMode.EXPANDED && state.timelineWorkMode == TimelineWorkMode.MOTION)) {
                                             val cDelta = screenDeltaToCanvasDelta(panDelta)
                                             onLiveMotionDrag(cDelta.x, cDelta.y, zoomDelta, rotDelta)
@@ -305,11 +327,19 @@ fun InteractiveStageCanvas(
                                 if (state.secondaryMode == SecondaryMode.TRANSFORM) {
                                     onTransformFinishHighRes()
                                 }
+                                if (sketchingMotionPath) {
+                                    sketchingMotionPath = false
+                                    onFinishDrawMotionPath()
+                                }
                                 activeWarpNode = -1
                                 activeDistortCorner = -1
                                 activeMotionCtrlKfId = null
                                 draggingPivot = false
                                 activeMaskHandle = -1
+                                activeSplitLineId = null
+                                activeSplitHandleType = -1
+                                activeGradientHandle = -1
+                                draggingVisualABGhost = null
                                 if (state.activeSnapGuides.isNotEmpty()) {
                                     onClearSnapGuides()
                                 }
@@ -333,6 +363,47 @@ fun InteractiveStageCanvas(
                                         (state.timelineSheetMode == TimelineSheetMode.EXPANDED && state.timelineWorkMode == TimelineWorkMode.MOTION)
 
                                     when {
+                                        // 0a. Draw Motion Path with Stylus
+                                        state.drawPathSession != null -> {
+                                            sketchingMotionPath = true
+                                            onBeginDrawMotionPath(canvasPt.x, canvasPt.y)
+                                            ch.consume()
+                                        }
+
+                                        // 0b. Visual A -> B Ghost Drag Mode
+                                        state.visualABSession != null -> {
+                                            val ab = state.visualABSession
+                                            val posA = Offset(projW * ab.transformA.anchorX + ab.transformA.translateX, projH * ab.transformA.anchorY + ab.transformA.translateY)
+                                            val posB = Offset(projW * ab.transformB.anchorX + ab.transformB.translateX, projH * ab.transformB.anchorY + ab.transformB.translateY)
+                                            val dA = hypot(canvasPt.x - posA.x, canvasPt.y - posA.y)
+                                            val dB = hypot(canvasPt.x - posB.x, canvasPt.y - posB.y)
+                                            val targetIsB = dB <= dA
+                                            draggingVisualABGhost = targetIsB
+                                            onSelectVisualABGhost(targetIsB)
+                                            ch.consume()
+                                        }
+
+                                        // 0c. Split Canvas Interactive Divider Handles
+                                        state.editingSplitLines && state.project.backgroundStyle.splitConfig.lines.isNotEmpty() -> {
+                                            val hit = findNearestSplitHandle(state.project.backgroundStyle.splitConfig, projW, projH, canvasPt)
+                                            if (hit != null) {
+                                                activeSplitLineId = hit.first
+                                                activeSplitHandleType = hit.second
+                                            }
+                                            ch.consume()
+                                        }
+
+                                        // 0d. Background Studio Gradient Angle Handles
+                                        state.editingGradientHandles -> {
+                                            val bg = state.project.backgroundStyle
+                                            val pStart = Offset(bg.gradientStartX * projW, bg.gradientStartY * projH)
+                                            val pEnd = Offset(bg.gradientEndX * projW, bg.gradientEndY * projH)
+                                            val dStart = hypot(canvasPt.x - pStart.x, canvasPt.y - pStart.y)
+                                            val dEnd = hypot(canvasPt.x - pEnd.x, canvasPt.y - pEnd.y)
+                                            activeGradientHandle = if (dEnd <= dStart) 1 else 0
+                                            ch.consume()
+                                        }
+
                                         // 0. Eyedropper already summoned via Modify button hold
                                         state.eyedropper.isVisible -> {
                                             isEyedropping = true
@@ -431,6 +502,35 @@ fun InteractiveStageCanvas(
                                     }
 
                                     when {
+                                        sketchingMotionPath -> {
+                                            onAppendDrawMotionPath(canvasPt.x, canvasPt.y)
+                                            ch.consume()
+                                        }
+
+                                        draggingVisualABGhost != null -> {
+                                            onDragVisualABGhost(draggingVisualABGhost!!, cDelta.x, cDelta.y, 1f, 0f)
+                                            ch.consume()
+                                        }
+
+                                        activeSplitLineId != null && activeSplitHandleType >= 0 -> {
+                                            onMoveSplitLineHandle(
+                                                activeSplitLineId!!,
+                                                activeSplitHandleType,
+                                                canvasPt.x / projW,
+                                                canvasPt.y / projH
+                                            )
+                                            ch.consume()
+                                        }
+
+                                        activeGradientHandle >= 0 -> {
+                                            onUpdateGradientHandle(
+                                                activeGradientHandle == 1,
+                                                canvasPt.x / projW,
+                                                canvasPt.y / projH
+                                            )
+                                            ch.consume()
+                                        }
+
                                         isEyedropping -> {
                                             onSampleEyedropper(screenPt.x, screenPt.y, canvasPt.x, canvasPt.y, false)
                                             ch.consume()
@@ -634,6 +734,69 @@ fun InteractiveStageCanvas(
                             }
                         }
                     }
+                }
+
+                // Hovered Split Zone Highlight while dragging Stylus ColorDrop over a Split Zone
+                val hoveredZoneKey = uiState.colorDrop.hoveredSplitZoneKey
+                if (uiState.colorDrop.isDragging && hoveredZoneKey != null &&
+                    uiState.project.backgroundStyle.splitConfig.lines.isNotEmpty()
+                ) {
+                    drawHoveredSplitZoneHighlight(
+                        config = uiState.project.backgroundStyle.splitConfig,
+                        hoveredZoneKey = hoveredZoneKey,
+                        fillPreviewColor = Color(uiState.activeColorArgb),
+                        left = left,
+                        top = top,
+                        projW = projW,
+                        projH = projH,
+                        scale = fitScale
+                    )
+                }
+
+                // Interactive Split Canvas Divider Handles Overlay
+                if (uiState.editingSplitLines && uiState.project.backgroundStyle.splitConfig.lines.isNotEmpty()) {
+                    drawSplitCanvasHandlesOverlay(
+                        config = uiState.project.backgroundStyle.splitConfig,
+                        left = left,
+                        top = top,
+                        projW = projW,
+                        projH = projH,
+                        scale = fitScale
+                    )
+                }
+
+                // Interactive Background Gradient Start/End Handles Overlay
+                if (uiState.editingGradientHandles) {
+                    drawGradientHandlesOverlay(
+                        bg = uiState.project.backgroundStyle,
+                        left = left,
+                        top = top,
+                        projW = projW,
+                        projH = projH,
+                        scale = fitScale
+                    )
+                }
+
+                // Draw Motion Path Live Stylus Curve Overlay
+                uiState.drawPathSession?.let { dp ->
+                    drawSketchMotionPathOverlay(
+                        session = dp,
+                        left = left,
+                        top = top,
+                        scale = fitScale
+                    )
+                }
+
+                // Visual A -> B Green Start Ghost & Red End Ghost Overlay
+                uiState.visualABSession?.let { ab ->
+                    drawVisualABOverlay(
+                        session = ab,
+                        left = left,
+                        top = top,
+                        projW = projW,
+                        projH = projH,
+                        scale = fitScale
+                    )
                 }
 
                 // Live Brush Cursor Ring while drawing / liquifying
@@ -1080,4 +1243,195 @@ private fun findNearestMotionControlHandle(
         if (d < bestDist) { bestDist = d; bestId = keys[i].id }
     }
     return bestId
+}
+
+private fun findNearestSplitHandle(
+    config: SplitCanvasConfig,
+    projW: Float,
+    projH: Float,
+    pt: Offset
+): Pair<String, Int>? {
+    var best: Pair<String, Int>? = null
+    var bestDist = 76f
+    for (line in config.lines) {
+        val seg = SplitCanvasEngine.clipInfiniteLineToCanvas(line, projW, projH)
+        val p1 = seg?.let { Offset(it.first.x, it.first.y) } ?: Offset(line.x1 * projW, line.y1 * projH)
+        val p2 = seg?.let { Offset(it.second.x, it.second.y) } ?: Offset(line.x2 * projW, line.y2 * projH)
+        val mid = Offset((p1.x + p2.x) * 0.5f, (p1.y + p2.y) * 0.5f)
+        val h1 = Offset(p1.x + (p2.x - p1.x) * 0.14f, p1.y + (p2.y - p1.y) * 0.14f)
+        val h2 = Offset(p1.x + (p2.x - p1.x) * 0.86f, p1.y + (p2.y - p1.y) * 0.86f)
+
+        val dMid = hypot(pt.x - mid.x, pt.y - mid.y)
+        if (dMid < bestDist) { bestDist = dMid; best = line.id to 0 }
+        val d1 = hypot(pt.x - h1.x, pt.y - h1.y)
+        if (d1 < bestDist) { bestDist = d1; best = line.id to 1 }
+        val d2 = hypot(pt.x - h2.x, pt.y - h2.y)
+        if (d2 < bestDist) { bestDist = d2; best = line.id to 2 }
+    }
+    return best
+}
+
+private fun DrawScope.drawHoveredSplitZoneHighlight(
+    config: SplitCanvasConfig,
+    hoveredZoneKey: String,
+    fillPreviewColor: Color,
+    left: Float,
+    top: Float,
+    projW: Float,
+    projH: Float,
+    scale: Float
+) {
+    val zones = SplitCanvasEngine.computeSplitZones(config.lines, projW, projH)
+    val match = zones.firstOrNull { it.zoneKey == hoveredZoneKey } ?: return
+    if (match.vertices.size < 3) return
+    val path = Path().apply {
+        moveTo(left + match.vertices[0].x * scale, top + match.vertices[0].y * scale)
+        for (i in 1 until match.vertices.size) {
+            lineTo(left + match.vertices[i].x * scale, top + match.vertices[i].y * scale)
+        }
+        close()
+    }
+    drawPath(path, fillPreviewColor.copy(alpha = 0.34f))
+    drawPath(path, Color(0xFF00E5FF), style = Stroke(width = 3.dp.toPx()))
+}
+
+private fun DrawScope.drawSplitCanvasHandlesOverlay(
+    config: SplitCanvasConfig,
+    left: Float,
+    top: Float,
+    projW: Float,
+    projH: Float,
+    scale: Float
+) {
+    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+    val cyan = Color(0xFF00E5FF)
+    for (line in config.lines) {
+        val seg = SplitCanvasEngine.clipInfiniteLineToCanvas(line, projW, projH) ?: continue
+        val p1 = Offset(left + seg.first.x * scale, top + seg.first.y * scale)
+        val p2 = Offset(left + seg.second.x * scale, top + seg.second.y * scale)
+        val mid = Offset((p1.x + p2.x) * 0.5f, (p1.y + p2.y) * 0.5f)
+        val h1 = Offset(p1.x + (p2.x - p1.x) * 0.14f, p1.y + (p2.y - p1.y) * 0.14f)
+        val h2 = Offset(p1.x + (p2.x - p1.x) * 0.86f, p1.y + (p2.y - p1.y) * 0.86f)
+
+        drawLine(cyan, p1, p2, strokeWidth = 2.dp.toPx(), pathEffect = dash)
+        // Endpoint angle handles
+        for (h in listOf(h1, h2)) {
+            drawCircle(Color.White, 9.dp.toPx(), h)
+            drawCircle(ProcreateBlue, 6.dp.toPx(), h)
+        }
+        // Midpoint translate handle
+        drawCircle(Color.White, 11.dp.toPx(), mid)
+        drawCircle(cyan, 7.5.dp.toPx(), mid)
+    }
+}
+
+private fun DrawScope.drawGradientHandlesOverlay(
+    bg: BackgroundStyle,
+    left: Float,
+    top: Float,
+    projW: Float,
+    projH: Float,
+    scale: Float
+) {
+    val p1 = Offset(left + bg.gradientStartX * projW * scale, top + bg.gradientStartY * projH * scale)
+    val p2 = Offset(left + bg.gradientEndX * projW * scale, top + bg.gradientEndY * projH * scale)
+    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+    drawLine(Color.White.copy(alpha = 0.85f), p1, p2, strokeWidth = 2.2.dp.toPx(), pathEffect = dash)
+    val c1 = Color(bg.gradientColors.firstOrNull() ?: 0xFF0A84FFL)
+    val c2 = Color(bg.gradientColors.lastOrNull() ?: 0xFFFF375FL)
+    drawCircle(Color.White, 13.dp.toPx(), p1)
+    drawCircle(c1, 9.5.dp.toPx(), p1)
+    drawCircle(Color.White, 13.dp.toPx(), p2)
+    drawCircle(c2, 9.5.dp.toPx(), p2)
+}
+
+private fun DrawScope.drawSketchMotionPathOverlay(
+    session: MotionPathDrawSession,
+    left: Float,
+    top: Float,
+    scale: Float
+) {
+    val pts = session.rawPoints
+    if (pts.isEmpty()) return
+    val cyan = Color(0xFF00E5FF)
+    val path = Path().apply {
+        moveTo(left + pts[0].first * scale, top + pts[0].second * scale)
+        for (i in 1 until pts.size) {
+            lineTo(left + pts[i].first * scale, top + pts[i].second * scale)
+        }
+    }
+    drawPath(path, cyan.copy(alpha = 0.35f), style = Stroke(width = 9.dp.toPx()))
+    drawPath(path, cyan, style = Stroke(width = 3.dp.toPx()))
+
+    val startPt = Offset(left + pts.first().first * scale, top + pts.first().second * scale)
+    val endPt = Offset(left + pts.last().first * scale, top + pts.last().second * scale)
+    drawCircle(ProcreateAudioGreen, 8.dp.toPx(), startPt)
+    drawCircle(Color.White, 8.dp.toPx(), startPt, style = Stroke(2.dp.toPx()))
+    drawCircle(ProcreatePerformRed, 8.dp.toPx(), endPt)
+    drawCircle(Color.White, 8.dp.toPx(), endPt, style = Stroke(2.dp.toPx()))
+}
+
+private fun DrawScope.drawVisualABOverlay(
+    session: VisualABSession,
+    left: Float,
+    top: Float,
+    projW: Float,
+    projH: Float,
+    scale: Float
+) {
+    val tA = session.transformA
+    val tB = session.transformB
+    val cA = Offset(left + (projW * tA.anchorX + tA.translateX) * scale, top + (projH * tA.anchorY + tA.translateY) * scale)
+    val cB = Offset(left + (projW * tB.anchorX + tB.translateX) * scale, top + (projH * tB.anchorY + tB.translateY) * scale)
+    val boxW = projW * 0.24f * scale
+    val boxH = projH * 0.24f * scale
+    val dash = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+
+    // Curved connecting arrow from Green A -> Red B
+    val midCtrl = Offset((cA.x + cB.x) * 0.5f, (cA.y + cB.y) * 0.5f - 28.dp.toPx())
+    val arrowPath = Path().apply {
+        moveTo(cA.x, cA.y)
+        quadraticTo(midCtrl.x, midCtrl.y, cB.x, cB.y)
+    }
+    drawPath(arrowPath, Color.White.copy(alpha = 0.9f), style = Stroke(2.5.dp.toPx(), pathEffect = dash))
+
+    // Green Start Ghost (A)
+    withTransform({
+        rotate(tA.rotationDegrees, cA)
+        scale(tA.scaleX.coerceIn(0.25f, 3f), tA.scaleY.coerceIn(0.25f, 3f), cA)
+    }) {
+        drawRect(
+            color = ProcreateAudioGreen.copy(alpha = if (!session.activeGhostIsB) 0.24f else 0.12f),
+            topLeft = Offset(cA.x - boxW * 0.5f, cA.y - boxH * 0.5f),
+            size = Size(boxW, boxH)
+        )
+        drawRect(
+            color = ProcreateAudioGreen,
+            topLeft = Offset(cA.x - boxW * 0.5f, cA.y - boxH * 0.5f),
+            size = Size(boxW, boxH),
+            style = Stroke(width = if (!session.activeGhostIsB) 3.dp.toPx() else 1.8.dp.toPx())
+        )
+    }
+    drawCircle(ProcreateAudioGreen, 11.dp.toPx(), cA)
+    drawCircle(Color.White, 11.dp.toPx(), cA, style = Stroke(2.dp.toPx()))
+
+    // Red End Ghost (B)
+    withTransform({
+        rotate(tB.rotationDegrees, cB)
+        scale(tB.scaleX.coerceIn(0.25f, 3f), tB.scaleY.coerceIn(0.25f, 3f), cB)
+    }) {
+        drawRect(
+            color = ProcreatePerformRed.copy(alpha = if (session.activeGhostIsB) 0.24f else 0.12f),
+            topLeft = Offset(cB.x - boxW * 0.5f, cB.y - boxH * 0.5f),
+            size = Size(boxW, boxH)
+        )
+        drawRect(
+            color = ProcreatePerformRed,
+            topLeft = Offset(cB.x - boxW * 0.5f, cB.y - boxH * 0.5f),
+            size = Size(boxW, boxH),
+            style = Stroke(width = if (session.activeGhostIsB) 3.dp.toPx() else 1.8.dp.toPx())
+        )
+    }
+    drawCircle(ProcreatePerformRed, 11.dp.toPx(), cB)
+    drawCircle(Color.White, 11.dp.toPx(), cB, style = Stroke(2.dp.toPx()))
 }

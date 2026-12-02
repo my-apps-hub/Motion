@@ -48,8 +48,12 @@ import com.example.domain.model.TimelineSheetMode
 import com.example.domain.model.TimelineWorkMode
 import com.example.domain.model.Track
 import com.example.domain.model.TrackType
+import com.example.domain.model.EasyMotionTab
+import com.example.domain.model.MotionFeel
+import com.example.domain.model.MotionPathDrawSession
 import com.example.domain.model.Transform2D
 import com.example.domain.model.TransformSession
+import com.example.domain.model.VisualABSession
 import com.example.engine.audio.StudioAudioEngine
 import com.example.engine.bitmap.BitmapLayerStore
 import java.util.UUID
@@ -110,6 +114,15 @@ data class DreamsUiState(
     val activeSnapGuides: List<com.example.domain.model.SnapGuideLine> = emptyList(),
     val editingMaskHandles: Boolean = false,
     val showAlignBar: Boolean = false,
+
+    // Beginner-Friendly Visual Studio State (Split Canvas, Gradient Handles, Draw Motion Path, A -> B, Easy Motion Card)
+    val editingSplitLines: Boolean = false,
+    val editingGradientHandles: Boolean = false,
+    val drawPathSession: MotionPathDrawSession? = null,
+    val visualABSession: VisualABSession? = null,
+    val easyMotionTab: EasyMotionTab = EasyMotionTab.IN,
+    val easyMotionDurationFrames: Int = 18,
+    val easyMotionFeel: MotionFeel = MotionFeel.SMOOTH,
 
     // Prefs, History, Toast, Time-Lapse, Gallery & Export
     val prefs: StudioPrefs = StudioPrefs(),

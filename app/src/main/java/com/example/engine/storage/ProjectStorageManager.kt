@@ -5,8 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.domain.model.AnimationProject
 import com.example.domain.model.AudioClip
+import com.example.domain.model.BackgroundMode
+import com.example.domain.model.BackgroundStyle
 import com.example.domain.model.BeatMarker
 import com.example.domain.model.CanvasResolution
+import com.example.domain.model.SplitCanvasConfig
+import com.example.domain.model.SplitDividerLine
 import com.example.domain.model.DrawingGuideConfig
 import com.example.domain.model.DrawingGuideType
 import com.example.domain.model.FilterState
@@ -168,6 +172,7 @@ class ProjectStorageManager(private val context: Context) {
         put("outFrame", p.outFrame)
         put("loopMode", p.loopMode.name)
         put("backgroundColorArgb", p.backgroundColorArgb)
+        put("backgroundStyle", serializeBackgroundStyle(p.backgroundStyle))
         put("globalMotionBlurEnabled", p.globalMotionBlurEnabled)
         put("globalMotionBlurStrength", p.globalMotionBlurStrength.toDouble())
         put("timeLapseEnabled", p.timeLapseEnabled)
@@ -375,6 +380,89 @@ class ProjectStorageManager(private val context: Context) {
             featherPx = mo.optDouble("feather", 8.0).toFloat(),
             angleDegrees = mo.optDouble("angle", 0.0).toFloat(),
             invert = mo.optBoolean("invert", false)
+        )
+    }
+
+    private fun serializeBackgroundStyle(bg: BackgroundStyle): JSONObject = JSONObject().apply {
+        put("mode", bg.mode.name)
+        put("solidColorArgb", bg.solidColorArgb)
+        put("gradientColors", JSONArray().apply { bg.gradientColors.forEach { put(it) } })
+        put("gradientStartX", bg.gradientStartX.toDouble())
+        put("gradientStartY", bg.gradientStartY.toDouble())
+        put("gradientEndX", bg.gradientEndX.toDouble())
+        put("gradientEndY", bg.gradientEndY.toDouble())
+        put("splitConfig", JSONObject().apply {
+            val sc = bg.splitConfig
+            put("enabled", sc.enabled)
+            put("showDividers", sc.showDividers)
+            put("dividerWidthPx", sc.dividerWidthPx.toDouble())
+            put("dividerColorArgb", sc.dividerColorArgb)
+            put("lines", JSONArray().apply {
+                sc.lines.forEach { l ->
+                    put(JSONObject().apply {
+                        put("id", l.id)
+                        put("x1", l.x1.toDouble())
+                        put("y1", l.y1.toDouble())
+                        put("x2", l.x2.toDouble())
+                        put("y2", l.y2.toDouble())
+                    })
+                }
+            })
+            put("zoneColors", JSONObject().apply {
+                sc.zoneColors.forEach { (k, v) -> put(k, v) }
+            })
+        })
+    }
+
+    private fun deserializeBackgroundStyle(bo: JSONObject?, fallbackSolid: Long): BackgroundStyle {
+        if (bo == null) return BackgroundStyle(solidColorArgb = fallbackSolid)
+        val gArr = bo.optJSONArray("gradientColors")
+        val gColors = if (gArr != null && gArr.length() >= 2) {
+            (0 until gArr.length()).map { gArr.optLong(it, fallbackSolid) }
+        } else {
+            listOf(0xFF101420L, 0xFF251D3AL, 0xFF0A84FFL)
+        }
+        val scObj = bo.optJSONObject("splitConfig")
+        val splitConfig = if (scObj != null) {
+            val lArr = scObj.optJSONArray("lines") ?: JSONArray()
+            val lines = (0 until lArr.length()).map { i ->
+                val lo = lArr.getJSONObject(i)
+                SplitDividerLine(
+                    id = lo.optString("id", "split_$i"),
+                    x1 = lo.optDouble("x1", 0.5).toFloat(),
+                    y1 = lo.optDouble("y1", 0.0).toFloat(),
+                    x2 = lo.optDouble("x2", 0.5).toFloat(),
+                    y2 = lo.optDouble("y2", 1.0).toFloat()
+                )
+            }
+            val zObj = scObj.optJSONObject("zoneColors")
+            val zoneMap = mutableMapOf<String, Long>()
+            if (zObj != null) {
+                val keys = zObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    zoneMap[key] = zObj.optLong(key, fallbackSolid)
+                }
+            }
+            SplitCanvasConfig(
+                enabled = scObj.optBoolean("enabled", false),
+                lines = lines,
+                zoneColors = zoneMap,
+                showDividers = scObj.optBoolean("showDividers", true),
+                dividerWidthPx = scObj.optDouble("dividerWidthPx", 6.0).toFloat(),
+                dividerColorArgb = scObj.optLong("dividerColorArgb", 0xFFFFFFFFL)
+            )
+        } else SplitCanvasConfig()
+
+        return BackgroundStyle(
+            mode = runCatching { BackgroundMode.valueOf(bo.optString("mode", "SOLID")) }.getOrDefault(BackgroundMode.SOLID),
+            solidColorArgb = bo.optLong("solidColorArgb", fallbackSolid),
+            gradientColors = gColors,
+            gradientStartX = bo.optDouble("gradientStartX", 0.15).toFloat(),
+            gradientStartY = bo.optDouble("gradientStartY", 0.15).toFloat(),
+            gradientEndX = bo.optDouble("gradientEndX", 0.85).toFloat(),
+            gradientEndY = bo.optDouble("gradientEndY", 0.85).toFloat(),
+            splitConfig = splitConfig
         )
     }
 
@@ -598,6 +686,10 @@ class ProjectStorageManager(private val context: Context) {
             outFrame = o.optInt("outFrame", 47),
             loopMode = runCatching { LoopMode.valueOf(o.getString("loopMode")) }.getOrDefault(LoopMode.LOOP),
             backgroundColorArgb = o.optLong("backgroundColorArgb", 0xFFFFFFFFL),
+            backgroundStyle = deserializeBackgroundStyle(
+                o.optJSONObject("backgroundStyle"),
+                o.optLong("backgroundColorArgb", 0xFFFFFFFFL)
+            ),
             onionSkin = onion,
             drawingGuide = guide,
             tracks = tracks,

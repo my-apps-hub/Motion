@@ -41,6 +41,7 @@ data class AnimationProject(
     val outFrame: Int = 47,
     val loopMode: LoopMode = LoopMode.LOOP,
     val backgroundColorArgb: Long = 0xFFFFFFFFL,
+    val backgroundStyle: BackgroundStyle = BackgroundStyle(solidColorArgb = backgroundColorArgb),
     val onionSkin: OnionSkinSettings = OnionSkinSettings(),
     val drawingGuide: DrawingGuideConfig = DrawingGuideConfig(),
     val tracks: List<Track> = emptyList(),

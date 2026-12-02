@@ -53,11 +53,20 @@ import com.example.domain.model.TimelineWorkMode
 import com.example.domain.model.Track
 import com.example.domain.model.TrackType
 import com.example.domain.model.AlignAction
+import com.example.domain.model.BackgroundMode
+import com.example.domain.model.BackgroundStyle
 import com.example.domain.model.BeatMarker
+import com.example.domain.model.EasyMotionPreset
+import com.example.domain.model.EasyMotionTab
 import com.example.domain.model.LiveTextData
 import com.example.domain.model.LiveTextWeight
+import com.example.domain.model.MotionFeel
+import com.example.domain.model.MotionPathDrawSession
 import com.example.domain.model.RevealMaskState
 import com.example.domain.model.RevealMaskType
+import com.example.domain.model.SplitCanvasConfig
+import com.example.domain.model.SplitCanvasPreset
+import com.example.domain.model.SplitDividerLine
 import com.example.domain.model.TextAnimPreset
 import com.example.domain.model.Transform2D
 import com.example.domain.model.TransformMode
@@ -65,13 +74,16 @@ import com.example.domain.model.TransformSession
 import com.example.domain.model.TrimPathState
 import com.example.domain.model.VectorShapeData
 import com.example.domain.model.VectorShapeType
+import com.example.domain.model.VisualABSession
 import com.example.engine.animation.MotionEngine
 import com.example.engine.animation.MotionGraphicsHelpers
+import com.example.engine.animation.MotionPathFitter
 import com.example.engine.animation.TimeLapseRecorder
 import com.example.engine.audio.StudioAudioEngine
 import com.example.engine.bitmap.BitmapLayerStore
 import com.example.engine.bitmap.BrushRenderEngine
 import com.example.engine.bitmap.PixelOpsEngine
+import com.example.engine.bitmap.SplitCanvasEngine
 import com.example.engine.export.ExportEngine
 import com.example.engine.storage.ProjectStorageManager
 import kotlinx.coroutines.Dispatchers
@@ -261,6 +273,16 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
         }
         if (!keepSelection && state.secondaryMode == SecondaryMode.SELECTION) {
             _uiState.update { it.copy(secondaryMode = SecondaryMode.NONE) }
+        }
+        if (state.drawPathSession != null || state.visualABSession != null || state.editingSplitLines || state.editingGradientHandles) {
+            _uiState.update {
+                it.copy(
+                    drawPathSession = null,
+                    visualABSession = null,
+                    editingSplitLines = false,
+                    editingGradientHandles = false
+                )
+            }
         }
     }
 
@@ -641,7 +663,8 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
                 it.copy(
                     colorDrop = it.colorDrop.copy(
                         isDragging = false,
-                        isAdjustingThreshold = false
+                        isAdjustingThreshold = false,
+                        hoveredSplitZoneKey = null
                     )
                 )
             }
@@ -650,6 +673,16 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
 
         val state = _uiState.value
         val cd = state.colorDrop
+        val bg = state.project.backgroundStyle
+        val w = state.project.resolution.widthPx.toFloat()
+        val h = state.project.resolution.heightPx.toFloat()
+        val isSplitDropActive = (bg.mode == BackgroundMode.SPLIT_ZONES || state.editingSplitLines) &&
+            bg.splitConfig.lines.isNotEmpty() &&
+            canvasX in 0f..w && canvasY in 0f..h
+        val hoveredZone = if (isSplitDropActive) {
+            SplitCanvasEngine.findZoneKeyAt(bg.splitConfig.lines, canvasX, canvasY, w, h)
+        } else null
+
         if (cd.isAdjustingThreshold) {
             val deltaX = screenX - colorDropThresholdStartX
             val newThreshold = (colorDropThresholdBase + deltaX / 420f).coerceIn(0.02f, 0.95f)
@@ -660,6 +693,9 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
                         isDragging = true,
                         screenX = screenX,
                         screenY = screenY,
+                        canvasX = canvasX,
+                        canvasY = canvasY,
+                        hoveredSplitZoneKey = hoveredZone,
                         threshold = newThreshold
                     )
                 )
@@ -677,9 +713,10 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
             colorDropLastScreenX = screenX
             colorDropLastScreenY = screenY
             colorDropHoldJob?.cancel()
-            if (screenY > 110f && canvasX >= 0f && canvasY >= 0f) {
+            // Hold 300ms over a paintable region (not a split zone) to reveal live ColorDrop Threshold slider HUD
+            if (!isSplitDropActive && screenY > 90f && canvasX in 0f..w && canvasY in 0f..h) {
                 colorDropHoldJob = viewModelScope.launch {
-                    delay(420L)
+                    delay(300L)
                     enterLiveColorDropThresholdMode(screenX, canvasX, canvasY)
                 }
             }
@@ -691,6 +728,9 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
                     isDragging = true,
                     screenX = screenX,
                     screenY = screenY,
+                    canvasX = canvasX,
+                    canvasY = canvasY,
+                    hoveredSplitZoneKey = hoveredZone,
                     threshold = it.prefs.colorDropThreshold
                 )
             )
@@ -763,10 +803,75 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
         colorDropHoldJob?.cancel()
         colorDropHoldJob = null
         val state = _uiState.value
-        val frame = state.activeFrame ?: return
-        val layer = state.activeLayer ?: return
+        val w = state.project.resolution.widthPx
+        val h = state.project.resolution.heightPx
+        val bg = state.project.backgroundStyle
+
+        // 1. Smart Canvas Split Zone Drop: fills ONLY the targeted split zone cleanly with anti-aliased edges!
+        if ((bg.mode == BackgroundMode.SPLIT_ZONES || state.editingSplitLines) &&
+            bg.splitConfig.lines.isNotEmpty() &&
+            canvasX in 0f..w.toFloat() && canvasY in 0f..h.toFloat()
+        ) {
+            val zoneKey = SplitCanvasEngine.findZoneKeyAt(bg.splitConfig.lines, canvasX, canvasY, w.toFloat(), h.toFloat())
+            pushHistory("Fill Split Zone", null, null, null)
+            _uiState.update { st ->
+                val curBg = st.project.backgroundStyle
+                val nextSplit = curBg.splitConfig.copy(
+                    enabled = true,
+                    zoneColors = curBg.splitConfig.zoneColors + (zoneKey to st.activeColorArgb)
+                )
+                st.copy(
+                    project = st.project.copy(
+                        backgroundStyle = curBg.copy(
+                            mode = BackgroundMode.SPLIT_ZONES,
+                            splitConfig = nextSplit
+                        )
+                    ),
+                    colorDrop = st.colorDrop.copy(
+                        isDragging = false,
+                        isAdjustingThreshold = false,
+                        hoveredSplitZoneKey = null
+                    )
+                )
+            }
+            refreshComposite(recordTimeLapse = true)
+            showToast("Filled Split Zone")
+            scheduleAutoSave()
+            return
+        }
+
+        // 2. Vector Shape Track Drop: instantly recolors live Vector Shape fill!
+        val selTrack = state.selectedTrack
+        if (selTrack != null && selTrack.type == TrackType.VECTOR_SHAPE && selTrack.vectorShape != null) {
+            pushHistory("ColorDrop Shape", null, null, null)
+            _uiState.update { st ->
+                st.copy(
+                    project = st.project.copy(
+                        tracks = st.project.tracks.map { t ->
+                            if (t.id == selTrack.id && t.vectorShape != null) {
+                                t.copy(vectorShape = t.vectorShape.copy(fillColorArgb = st.activeColorArgb))
+                            } else t
+                        }
+                    ),
+                    colorDrop = st.colorDrop.copy(isDragging = false, isAdjustingThreshold = false, hoveredSplitZoneKey = null)
+                )
+            }
+            refreshComposite(recordTimeLapse = true)
+            showToast("Filled Vector Shape")
+            scheduleAutoSave()
+            return
+        }
+
+        // 3. Drawing Layer Flood-Fill (falls back to Background Solid Color if no drawing layer is active)
+        val frame = state.activeFrame
+        val layer = state.activeLayer
+        if (frame == null || layer == null) {
+            setBackgroundSolidColor(state.activeColorArgb)
+            _uiState.update { it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false, hoveredSplitZoneKey = null)) }
+            return
+        }
         if (layer.isLocked) {
-            _uiState.update { it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false)) }
+            _uiState.update { it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false, hoveredSplitZoneKey = null)) }
             showToast("Layer is Locked")
             return
         }
@@ -776,7 +881,7 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
             colorDropBackupBitmap = null
             pushHistory("ColorDrop", frame.id, layer.id, liveBackup)
             _uiState.update {
-                it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false))
+                it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false, hoveredSplitZoneKey = null))
             }
             refreshComposite(recordTimeLapse = true)
             showToast("ColorDrop (${(state.prefs.colorDropThreshold * 100).toInt()}%)")
@@ -784,8 +889,6 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
             return
         }
 
-        val w = state.project.resolution.widthPx
-        val h = state.project.resolution.heightPx
         val bmp = bitmapStore.getOrCreate(frame.id, layer.id, w, h)
         val backup = bmp.copy(Bitmap.Config.ARGB_8888, true)
         val (localX, localY) = stageToLocal(canvasX, canvasY, state)
@@ -801,7 +904,7 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
         )
         pushHistory("ColorDrop", frame.id, layer.id, backup)
         _uiState.update {
-            it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false))
+            it.copy(colorDrop = it.colorDrop.copy(isDragging = false, isAdjustingThreshold = false, hoveredSplitZoneKey = null))
         }
         refreshComposite(recordTimeLapse = true)
         showToast("ColorDrop (${(state.prefs.colorDropThreshold * 100).toInt()}%)")
@@ -3126,6 +3229,699 @@ class DreamsStudioViewModel(application: Application) : AndroidViewModel(applica
         val path = _uiState.value.exportState.lastFilePath ?: return null
         val mime = _uiState.value.exportState.lastMimeType ?: return null
         return runCatching { exportEngine.buildShareIntent(File(path), mime) }.getOrNull()
+    }
+
+    // ──────────────────────────────────────────────
+    // BACKGROUND STUDIO & SMART CANVAS SPLIT ZONES
+    // ──────────────────────────────────────────────
+
+    fun setBackgroundMode(mode: BackgroundMode) {
+        pushHistory("Background ${mode.label}", null, null, null)
+        _uiState.update { st ->
+            val bg = st.project.backgroundStyle
+            val updatedBg = if (mode == BackgroundMode.SPLIT_ZONES && bg.splitConfig.lines.isEmpty()) {
+                val lines = SplitCanvasEngine.buildPresetDividers(SplitCanvasPreset.TWO_VERTICAL)
+                val zones = SplitCanvasEngine.computeSplitZones(
+                    lines,
+                    st.project.resolution.widthPx.toFloat(),
+                    st.project.resolution.heightPx.toFloat()
+                )
+                val palette = SplitCanvasEngine.defaultZonePalette()
+                val zoneMap = zones.mapIndexed { idx, z -> z.zoneKey to palette[idx % palette.size] }.toMap()
+                bg.copy(
+                    mode = BackgroundMode.SPLIT_ZONES,
+                    splitConfig = bg.splitConfig.copy(enabled = true, lines = lines, zoneColors = zoneMap)
+                )
+            } else {
+                bg.copy(
+                    mode = mode,
+                    splitConfig = bg.splitConfig.copy(enabled = mode == BackgroundMode.SPLIT_ZONES)
+                )
+            }
+            st.copy(
+                project = st.project.copy(
+                    backgroundColorArgb = updatedBg.solidColorArgb,
+                    backgroundStyle = updatedBg
+                ),
+                editingSplitLines = if (mode == BackgroundMode.SPLIT_ZONES) st.editingSplitLines else false,
+                editingGradientHandles = if (mode == BackgroundMode.LINEAR_GRADIENT || mode == BackgroundMode.RADIAL_GRADIENT) st.editingGradientHandles else false
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        scheduleAutoSave()
+    }
+
+    fun setBackgroundSolidColor(argb: Long) {
+        pushHistory("Background Color", null, null, null)
+        _uiState.update { st ->
+            st.copy(
+                project = st.project.copy(
+                    backgroundColorArgb = argb,
+                    backgroundStyle = st.project.backgroundStyle.copy(
+                        mode = BackgroundMode.SOLID,
+                        solidColorArgb = argb,
+                        splitConfig = st.project.backgroundStyle.splitConfig.copy(enabled = false)
+                    )
+                ),
+                editingSplitLines = false,
+                editingGradientHandles = false
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        showToast("Background Updated")
+        scheduleAutoSave()
+    }
+
+    fun setBackgroundGradient(mode: BackgroundMode, colors: List<Long>) {
+        val safeMode = if (mode == BackgroundMode.RADIAL_GRADIENT) BackgroundMode.RADIAL_GRADIENT else BackgroundMode.LINEAR_GRADIENT
+        pushHistory("Background Gradient", null, null, null)
+        _uiState.update { st ->
+            st.copy(
+                project = st.project.copy(
+                    backgroundStyle = st.project.backgroundStyle.copy(
+                        mode = safeMode,
+                        gradientColors = colors.ifEmpty { listOf(0xFF101420L, 0xFF0A84FFL) },
+                        splitConfig = st.project.backgroundStyle.splitConfig.copy(enabled = false)
+                    )
+                ),
+                editingSplitLines = false
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        showToast("${safeMode.label} Gradient Applied")
+        scheduleAutoSave()
+    }
+
+    fun setGradientStopColor(index: Int, argb: Long) {
+        _uiState.update { st ->
+            val cur = st.project.backgroundStyle.gradientColors.toMutableList()
+            if (index in cur.indices) {
+                cur[index] = argb
+            } else if (cur.size < 3) {
+                cur.add(argb)
+            }
+            st.copy(
+                project = st.project.copy(
+                    backgroundStyle = st.project.backgroundStyle.copy(gradientColors = cur)
+                )
+            )
+        }
+        refreshComposite()
+        scheduleAutoSave()
+    }
+
+    fun toggleGradientThirdStop() {
+        _uiState.update { st ->
+            val cur = st.project.backgroundStyle.gradientColors
+            val next = if (cur.size >= 3) cur.take(2) else cur + st.activeColorArgb
+            st.copy(
+                project = st.project.copy(
+                    backgroundStyle = st.project.backgroundStyle.copy(gradientColors = next)
+                )
+            )
+        }
+        refreshComposite()
+        scheduleAutoSave()
+    }
+
+    fun updateGradientHandle(isEnd: Boolean, normX: Float, normY: Float) {
+        val nx = normX.coerceIn(0f, 1f)
+        val ny = normY.coerceIn(0f, 1f)
+        _uiState.update { st ->
+            val bg = st.project.backgroundStyle
+            val updated = if (isEnd) bg.copy(gradientEndX = nx, gradientEndY = ny) else bg.copy(gradientStartX = nx, gradientStartY = ny)
+            st.copy(project = st.project.copy(backgroundStyle = updated))
+        }
+        refreshComposite()
+    }
+
+    fun toggleGradientHandleEditing(enable: Boolean? = null) {
+        _uiState.update { st ->
+            val next = enable ?: !st.editingGradientHandles
+            val bg = st.project.backgroundStyle
+            val ensuredBg = if (next && bg.mode != BackgroundMode.LINEAR_GRADIENT && bg.mode != BackgroundMode.RADIAL_GRADIENT) {
+                bg.copy(mode = BackgroundMode.LINEAR_GRADIENT)
+            } else bg
+            st.copy(
+                project = st.project.copy(backgroundStyle = ensuredBg),
+                editingGradientHandles = next,
+                editingSplitLines = if (next) false else st.editingSplitLines,
+                activePopover = if (next) ActivePopover.NONE else st.activePopover
+            )
+        }
+        refreshComposite()
+    }
+
+    fun applySplitPreset(preset: SplitCanvasPreset, openStageHandles: Boolean = true) {
+        val st = _uiState.value
+        val w = st.project.resolution.widthPx.toFloat()
+        val h = st.project.resolution.heightPx.toFloat()
+        val lines = SplitCanvasEngine.buildPresetDividers(preset)
+        val zones = SplitCanvasEngine.computeSplitZones(lines, w, h)
+        val palette = SplitCanvasEngine.defaultZonePalette()
+        val zoneColors = zones.mapIndexed { idx, z -> z.zoneKey to palette[idx % palette.size] }.toMap()
+
+        pushHistory("Split: ${preset.label}", null, null, null)
+        _uiState.update { cur ->
+            val bg = cur.project.backgroundStyle
+            cur.copy(
+                project = cur.project.copy(
+                    backgroundStyle = bg.copy(
+                        mode = BackgroundMode.SPLIT_ZONES,
+                        splitConfig = bg.splitConfig.copy(
+                            enabled = true,
+                            lines = lines,
+                            zoneColors = zoneColors
+                        )
+                    )
+                ),
+                editingSplitLines = openStageHandles,
+                editingGradientHandles = false,
+                activePopover = if (openStageHandles) ActivePopover.NONE else cur.activePopover
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        showToast("${preset.label} Split — Drop Color Swatch into any zone!")
+        scheduleAutoSave()
+    }
+
+    fun addCustomSplitLine() {
+        val st = _uiState.value
+        val existing = st.project.backgroundStyle.splitConfig.lines
+        val idx = existing.size
+        val newLine = when (idx % 4) {
+            0 -> SplitDividerLine("split_c_${UUID.randomUUID().toString().take(4)}", 0.5f, 0.05f, 0.5f, 0.95f)
+            1 -> SplitDividerLine("split_c_${UUID.randomUUID().toString().take(4)}", 0.05f, 0.5f, 0.95f, 0.5f)
+            2 -> SplitDividerLine("split_c_${UUID.randomUUID().toString().take(4)}", 0.1f, 0.88f, 0.9f, 0.12f)
+            else -> SplitDividerLine("split_c_${UUID.randomUUID().toString().take(4)}", 0.12f, 0.12f, 0.88f, 0.88f)
+        }
+        val nextLines = existing + newLine
+        val w = st.project.resolution.widthPx.toFloat()
+        val h = st.project.resolution.heightPx.toFloat()
+        val zones = SplitCanvasEngine.computeSplitZones(nextLines, w, h)
+        val palette = SplitCanvasEngine.defaultZonePalette()
+        val existingColors = st.project.backgroundStyle.splitConfig.zoneColors
+        val nextColors = zones.mapIndexed { i, z ->
+            val inherited = existingColors[z.zoneKey.dropLast(1)]
+            z.zoneKey to (existingColors[z.zoneKey] ?: inherited ?: palette[i % palette.size])
+        }.toMap()
+
+        pushHistory("Add Split Line", null, null, null)
+        _uiState.update { cur ->
+            val bg = cur.project.backgroundStyle
+            cur.copy(
+                project = cur.project.copy(
+                    backgroundStyle = bg.copy(
+                        mode = BackgroundMode.SPLIT_ZONES,
+                        splitConfig = bg.splitConfig.copy(
+                            enabled = true,
+                            lines = nextLines,
+                            zoneColors = nextColors
+                        )
+                    )
+                ),
+                editingSplitLines = true,
+                editingGradientHandles = false
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        showToast("Added Split Line (${nextLines.size})")
+        scheduleAutoSave()
+    }
+
+    fun removeSplitLine(lineId: String) {
+        val st = _uiState.value
+        val nextLines = st.project.backgroundStyle.splitConfig.lines.filterNot { it.id == lineId }
+        pushHistory("Remove Split Line", null, null, null)
+        _uiState.update { cur ->
+            val bg = cur.project.backgroundStyle
+            cur.copy(
+                project = cur.project.copy(
+                    backgroundStyle = bg.copy(
+                        mode = if (nextLines.isEmpty()) BackgroundMode.SOLID else BackgroundMode.SPLIT_ZONES,
+                        splitConfig = bg.splitConfig.copy(
+                            enabled = nextLines.isNotEmpty(),
+                            lines = nextLines
+                        )
+                    )
+                ),
+                editingSplitLines = nextLines.isNotEmpty() && cur.editingSplitLines
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        scheduleAutoSave()
+    }
+
+    fun moveSplitLineHandle(lineId: String, handleType: Int, normX: Float, normY: Float) {
+        val nx = normX.coerceIn(0.02f, 0.98f)
+        val ny = normY.coerceIn(0.02f, 0.98f)
+        _uiState.update { st ->
+            val bg = st.project.backgroundStyle
+            val updatedLines = bg.splitConfig.lines.map { line ->
+                if (line.id != lineId) line
+                else when (handleType) {
+                    1 -> line.copy(x1 = nx, y1 = ny)
+                    2 -> line.copy(x2 = nx, y2 = ny)
+                    else -> {
+                        val mx = (line.x1 + line.x2) * 0.5f
+                        val my = (line.y1 + line.y2) * 0.5f
+                        val dx = nx - mx
+                        val dy = ny - my
+                        line.copy(
+                            x1 = (line.x1 + dx).coerceIn(0f, 1f),
+                            y1 = (line.y1 + dy).coerceIn(0f, 1f),
+                            x2 = (line.x2 + dx).coerceIn(0f, 1f),
+                            y2 = (line.y2 + dy).coerceIn(0f, 1f)
+                        )
+                    }
+                }
+            }
+            st.copy(
+                project = st.project.copy(
+                    backgroundStyle = bg.copy(splitConfig = bg.splitConfig.copy(lines = updatedLines))
+                )
+            )
+        }
+        refreshComposite()
+    }
+
+    fun updateSplitDividerStyle(show: Boolean? = null, widthPx: Float? = null, colorArgb: Long? = null) {
+        _uiState.update { st ->
+            val bg = st.project.backgroundStyle
+            val sc = bg.splitConfig
+            st.copy(
+                project = st.project.copy(
+                    backgroundStyle = bg.copy(
+                        splitConfig = sc.copy(
+                            showDividers = show ?: sc.showDividers,
+                            dividerWidthPx = (widthPx ?: sc.dividerWidthPx).coerceIn(1f, 36f),
+                            dividerColorArgb = colorArgb ?: sc.dividerColorArgb
+                        )
+                    )
+                )
+            )
+        }
+        refreshComposite()
+        scheduleAutoSave()
+    }
+
+    fun toggleSplitLineEditing(enable: Boolean? = null) {
+        val st = _uiState.value
+        val next = enable ?: !st.editingSplitLines
+        if (next && st.project.backgroundStyle.splitConfig.lines.isEmpty()) {
+            applySplitPreset(SplitCanvasPreset.TWO_VERTICAL, openStageHandles = true)
+            return
+        }
+        _uiState.update { cur ->
+            val bg = cur.project.backgroundStyle
+            cur.copy(
+                project = cur.project.copy(
+                    backgroundStyle = if (next) bg.copy(mode = BackgroundMode.SPLIT_ZONES, splitConfig = bg.splitConfig.copy(enabled = true)) else bg
+                ),
+                editingSplitLines = next,
+                editingGradientHandles = if (next) false else cur.editingGradientHandles,
+                activePopover = if (next) ActivePopover.NONE else cur.activePopover
+            )
+        }
+        refreshComposite()
+    }
+
+    fun applySplitZonesToBackground() {
+        _uiState.update { st ->
+            st.copy(
+                editingSplitLines = false,
+                activePopover = ActivePopover.NONE
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        showToast("Split Zones Applied to Background")
+        scheduleAutoSave()
+    }
+
+    fun bakeSplitZonesToNewLayer() {
+        val st = _uiState.value
+        val drawingTrack = st.project.tracks.firstOrNull { it.id == st.selectedTrackId && it.type == TrackType.DRAWING }
+            ?: st.project.tracks.firstOrNull { it.type == TrackType.DRAWING }
+            ?: return
+        val frame = drawingTrack.frameAt(st.playback.discreteFrameIndex) ?: drawingTrack.frames.firstOrNull() ?: return
+        val w = st.project.resolution.widthPx
+        val h = st.project.resolution.heightPx
+        val bg = st.project.backgroundStyle
+        val baked = SplitCanvasEngine.bakeSplitZonesToBitmap(bg.splitConfig, bg.solidColorArgb, w, h)
+        val newLayerId = "l_split_${UUID.randomUUID().toString().take(6)}"
+        bitmapStore.putBitmap(frame.id, newLayerId, baked)
+        pushHistory("Bake Split to Layer", null, null, null)
+        mutateFrame(drawingTrack.id, frame.id) { f ->
+            f.copy(layers = f.layers + Layer(id = newLayerId, name = "Split Zones"))
+        }
+        _uiState.update {
+            it.copy(
+                selectedTrackId = drawingTrack.id,
+                selectedLayerId = newLayerId,
+                editingSplitLines = false,
+                activePopover = ActivePopover.NONE
+            )
+        }
+        refreshComposite(recordTimeLapse = true)
+        showToast("Split Zones Baked to New Layer")
+        scheduleAutoSave()
+    }
+
+    // ──────────────────────────────────────────────
+    // BEGINNER-FRIENDLY VISUAL MOTION (DRAW PATH, A -> B, 3-TAB MOTION CARD)
+    // ──────────────────────────────────────────────
+
+    private fun resolveMotionTargetTrack(): Track? {
+        val st = _uiState.value
+        val sel = st.selectedTrack
+        if (sel != null && sel.type != TrackType.AUDIO) return sel
+        return st.project.tracks.firstOrNull { it.type != TrackType.AUDIO }
+    }
+
+    fun startDrawMotionPath() {
+        enforceStateGuard()
+        pausePlayback()
+        val track = resolveMotionTargetTrack() ?: return
+        val st = _uiState.value
+        val startF = st.playback.discreteFrameIndex
+        _uiState.update { cur ->
+            cur.copy(
+                selectedTrackId = track.id,
+                timelineSheetMode = TimelineSheetMode.EXPANDED,
+                timelineWorkMode = TimelineWorkMode.MOTION,
+                activePopover = ActivePopover.NONE,
+                visualABSession = null,
+                drawPathSession = MotionPathDrawSession(
+                    trackId = track.id,
+                    startFrame = startF,
+                    durationFrames = cur.easyMotionDurationFrames.coerceIn(6, (cur.project.durationFrames - 1).coerceAtLeast(6)),
+                    autoOrientAlongPath = true,
+                    feel = cur.easyMotionFeel
+                )
+            )
+        }
+        showToast("Sketch motion path on stage with stylus")
+    }
+
+    fun beginSketchingMotionPath(canvasX: Float, canvasY: Float) {
+        _uiState.update { st ->
+            val sess = st.drawPathSession ?: return@update st
+            st.copy(drawPathSession = sess.copy(rawPoints = listOf(canvasX to canvasY), isSketching = true))
+        }
+    }
+
+    fun appendDrawMotionPathPoint(canvasX: Float, canvasY: Float) {
+        _uiState.update { st ->
+            val sess = st.drawPathSession ?: return@update st
+            val last = sess.rawPoints.lastOrNull()
+            if (last != null && kotlin.math.hypot(canvasX - last.first, canvasY - last.second) < 5f) {
+                return@update st
+            }
+            st.copy(drawPathSession = sess.copy(rawPoints = sess.rawPoints + (canvasX to canvasY)))
+        }
+    }
+
+    fun finishSketchingMotionPath() {
+        val st = _uiState.value
+        val sess = st.drawPathSession ?: return
+        val track = st.project.tracks.firstOrNull { it.id == sess.trackId } ?: return
+        if (sess.rawPoints.size < 2) {
+            _uiState.update { it.copy(drawPathSession = sess.copy(isSketching = false)) }
+            return
+        }
+        val baseT = AnimationMath.evaluateTrackAtFrame(track, sess.startFrame.toFloat()).transform
+        val fittedKeys = MotionPathFitter.fitMotionPathKeyframes(
+            rawStagePoints = sess.rawPoints,
+            baseTransform = baseT,
+            canvasWidth = st.project.resolution.widthPx.toFloat(),
+            canvasHeight = st.project.resolution.heightPx.toFloat(),
+            startFrame = sess.startFrame,
+            durationFrames = sess.durationFrames,
+            autoOrientAlongPath = sess.autoOrientAlongPath,
+            feel = sess.feel
+        )
+        if (fittedKeys.isEmpty()) {
+            _uiState.update { it.copy(drawPathSession = sess.copy(isSketching = false, rawPoints = emptyList())) }
+            showToast("Draw a longer path")
+            return
+        }
+
+        pushHistory("Draw Motion Path", null, null, null)
+        _uiState.update { cur ->
+            val maxNeededDuration = (fittedKeys.maxOf { it.frameIndex } + 1).coerceAtLeast(cur.project.durationFrames)
+            cur.copy(
+                project = cur.project.copy(
+                    durationFrames = maxNeededDuration,
+                    outFrame = maxNeededDuration - 1,
+                    tracks = cur.project.tracks.map { t ->
+                        if (t.id != track.id) t
+                        else t.copy(
+                            keyframeTracks = MotionEngine.upsertKeyframes(
+                                t.keyframeTracks,
+                                KeyframeProperty.TRANSFORM,
+                                fittedKeys
+                            )
+                        )
+                    }
+                ),
+                drawPathSession = null,
+                playback = cur.playback.copy(currentFrame = sess.startFrame.toFloat())
+            )
+        }
+        refreshComposite()
+        startPlayback()
+        showToast("Motion Path Created (${fittedKeys.size} keys)")
+        scheduleAutoSave()
+    }
+
+    fun updateDrawMotionPathOptions(durationFrames: Int? = null, autoOrient: Boolean? = null, feel: MotionFeel? = null) {
+        _uiState.update { st ->
+            val sess = st.drawPathSession ?: return@update st
+            st.copy(
+                easyMotionDurationFrames = durationFrames ?: st.easyMotionDurationFrames,
+                easyMotionFeel = feel ?: st.easyMotionFeel,
+                drawPathSession = sess.copy(
+                    durationFrames = (durationFrames ?: sess.durationFrames).coerceIn(4, 120),
+                    autoOrientAlongPath = autoOrient ?: sess.autoOrientAlongPath,
+                    feel = feel ?: sess.feel
+                )
+            )
+        }
+    }
+
+    fun cancelDrawMotionPath() {
+        _uiState.update { it.copy(drawPathSession = null) }
+    }
+
+    fun startVisualABMode() {
+        enforceStateGuard()
+        pausePlayback()
+        val track = resolveMotionTargetTrack() ?: return
+        val st = _uiState.value
+        val startF = st.playback.discreteFrameIndex.coerceIn(0, (st.project.durationFrames - 4).coerceAtLeast(0))
+        val endF = (startF + st.easyMotionDurationFrames).coerceIn(startF + 2, (st.project.durationFrames - 1).coerceAtLeast(startF + 2))
+        val transformA = AnimationMath.evaluateTrackAtFrame(track, startF.toFloat()).transform
+        val existingEnd = AnimationMath.evaluateTrackAtFrame(track, endF.toFloat()).transform
+        val isSamePos = kotlin.math.hypot(existingEnd.translateX - transformA.translateX, existingEnd.translateY - transformA.translateY) < 8f &&
+            abs(existingEnd.rotationDegrees - transformA.rotationDegrees) < 2f &&
+            abs(existingEnd.scaleX - transformA.scaleX) < 0.03f
+        val transformB = if (isSamePos) {
+            transformA.copy(
+                translateX = transformA.translateX + st.project.resolution.widthPx * 0.16f,
+                translateY = transformA.translateY - st.project.resolution.heightPx * 0.08f
+            )
+        } else existingEnd
+
+        val session = VisualABSession(
+            trackId = track.id,
+            startFrame = startF,
+            endFrame = endF,
+            transformA = transformA,
+            transformB = transformB,
+            activeGhostIsB = true,
+            feel = st.easyMotionFeel
+        )
+        pushHistory("Visual A -> B Move", null, null, null)
+        _uiState.update { cur ->
+            cur.copy(
+                selectedTrackId = track.id,
+                timelineSheetMode = TimelineSheetMode.EXPANDED,
+                timelineWorkMode = TimelineWorkMode.MOTION,
+                activePopover = ActivePopover.NONE,
+                drawPathSession = null,
+                visualABSession = session
+            )
+        }
+        syncVisualABToKeyframes(session)
+        showToast("Drag Green Start (A) & Red End (B) ghosts on stage")
+    }
+
+    private fun syncVisualABToKeyframes(session: VisualABSession) {
+        val keys = MotionPathFitter.buildABKeyframes(
+            startFrame = session.startFrame,
+            endFrame = session.endFrame,
+            transformA = session.transformA,
+            transformB = session.transformB,
+            feel = session.feel
+        )
+        _uiState.update { st ->
+            st.copy(
+                project = st.project.copy(
+                    tracks = st.project.tracks.map { t ->
+                        if (t.id != session.trackId) t
+                        else t.copy(
+                            keyframeTracks = MotionEngine.upsertKeyframes(
+                                t.keyframeTracks,
+                                KeyframeProperty.TRANSFORM,
+                                keys
+                            )
+                        )
+                    }
+                )
+            )
+        }
+        refreshComposite()
+    }
+
+    fun selectVisualABGhost(isB: Boolean) {
+        _uiState.update { st ->
+            val sess = st.visualABSession ?: return@update st
+            st.copy(
+                visualABSession = sess.copy(activeGhostIsB = isB),
+                playback = st.playback.copy(currentFrame = (if (isB) sess.endFrame else sess.startFrame).toFloat())
+            )
+        }
+        refreshComposite()
+    }
+
+    fun dragVisualABGhost(isB: Boolean, dx: Float, dy: Float, scaleFactor: Float = 1f, rotDelta: Float = 0f) {
+        val cur = _uiState.value.visualABSession ?: return
+        val updated = if (isB) {
+            cur.copy(
+                activeGhostIsB = true,
+                transformB = cur.transformB.copy(
+                    translateX = cur.transformB.translateX + dx,
+                    translateY = cur.transformB.translateY + dy,
+                    scaleX = (cur.transformB.scaleX * scaleFactor).coerceIn(0.15f, 4f),
+                    scaleY = (cur.transformB.scaleY * scaleFactor).coerceIn(0.15f, 4f),
+                    rotationDegrees = cur.transformB.rotationDegrees + rotDelta
+                )
+            )
+        } else {
+            cur.copy(
+                activeGhostIsB = false,
+                transformA = cur.transformA.copy(
+                    translateX = cur.transformA.translateX + dx,
+                    translateY = cur.transformA.translateY + dy,
+                    scaleX = (cur.transformA.scaleX * scaleFactor).coerceIn(0.15f, 4f),
+                    scaleY = (cur.transformA.scaleY * scaleFactor).coerceIn(0.15f, 4f),
+                    rotationDegrees = cur.transformA.rotationDegrees + rotDelta
+                )
+            )
+        }
+        _uiState.update { it.copy(visualABSession = updated) }
+        syncVisualABToKeyframes(updated)
+    }
+
+    fun setVisualABGhostScaleRot(isB: Boolean, scale: Float, rotDeg: Float) {
+        val cur = _uiState.value.visualABSession ?: return
+        val s = scale.coerceIn(0.15f, 4f)
+        val updated = if (isB) {
+            cur.copy(transformB = cur.transformB.copy(scaleX = s, scaleY = s, rotationDegrees = rotDeg))
+        } else {
+            cur.copy(transformA = cur.transformA.copy(scaleX = s, scaleY = s, rotationDegrees = rotDeg))
+        }
+        _uiState.update { it.copy(visualABSession = updated) }
+        syncVisualABToKeyframes(updated)
+    }
+
+    fun setVisualABDuration(durationFrames: Int) {
+        val st = _uiState.value
+        val cur = st.visualABSession ?: return
+        val maxEnd = (st.project.durationFrames - 1).coerceAtLeast(cur.startFrame + 2)
+        val updated = cur.copy(endFrame = (cur.startFrame + durationFrames).coerceIn(cur.startFrame + 2, maxEnd))
+        _uiState.update { it.copy(visualABSession = updated, easyMotionDurationFrames = durationFrames) }
+        syncVisualABToKeyframes(updated)
+    }
+
+    fun setVisualABFeel(feel: MotionFeel) {
+        val cur = _uiState.value.visualABSession ?: return
+        val updated = cur.copy(feel = feel)
+        _uiState.update { it.copy(visualABSession = updated, easyMotionFeel = feel) }
+        syncVisualABToKeyframes(updated)
+    }
+
+    fun commitVisualABAndPlay() {
+        val sess = _uiState.value.visualABSession ?: return
+        syncVisualABToKeyframes(sess)
+        _uiState.update {
+            it.copy(
+                visualABSession = null,
+                playback = it.playback.copy(currentFrame = sess.startFrame.toFloat())
+            )
+        }
+        refreshComposite()
+        startPlayback()
+        showToast("A → B Motion Applied (${sess.feel.label})")
+        scheduleAutoSave()
+    }
+
+    fun cancelVisualABMode() {
+        _uiState.update { it.copy(visualABSession = null) }
+    }
+
+    fun setEasyMotionTab(tab: EasyMotionTab) {
+        _uiState.update { it.copy(easyMotionTab = tab) }
+    }
+
+    fun setEasyMotionDuration(frames: Int) {
+        _uiState.update { it.copy(easyMotionDurationFrames = frames.coerceIn(4, 96)) }
+    }
+
+    fun setEasyMotionFeel(feel: MotionFeel) {
+        _uiState.update { it.copy(easyMotionFeel = feel) }
+    }
+
+    fun applyEasyMotionPreset(preset: EasyMotionPreset) {
+        val st = _uiState.value
+        val track = resolveMotionTargetTrack() ?: return
+        val baseT = AnimationMath.evaluateTrackAtFrame(track, st.playback.currentFrame).transform
+        val bundle = MotionPathFitter.buildEasyMotionPreset(
+            preset = preset,
+            baseTransform = baseT,
+            playheadFrame = st.playback.discreteFrameIndex,
+            durationFrames = st.easyMotionDurationFrames,
+            projectDurationFrames = st.project.durationFrames,
+            feel = st.easyMotionFeel
+        )
+        pushHistory("Animate: ${preset.label}", null, null, null)
+        _uiState.update { cur ->
+            cur.copy(
+                selectedTrackId = track.id,
+                project = cur.project.copy(
+                    tracks = cur.project.tracks.map { t ->
+                        if (t.id != track.id) t
+                        else {
+                            var channels = t.keyframeTracks
+                            bundle.propertyKeyframes.forEach { (prop, kfs) ->
+                                channels = MotionEngine.upsertKeyframes(channels, prop, kfs)
+                            }
+                            t.copy(
+                                keyframeTracks = channels,
+                                revealMask = bundle.updatedMask ?: t.revealMask
+                            )
+                        }
+                    }
+                ),
+                activePopover = ActivePopover.NONE,
+                timelineSheetMode = TimelineSheetMode.EXPANDED,
+                timelineWorkMode = TimelineWorkMode.MOTION
+            )
+        }
+        refreshComposite()
+        startPlayback()
+        showToast("Applied ${preset.label}")
+        scheduleAutoSave()
     }
 
     override fun onCleared() {

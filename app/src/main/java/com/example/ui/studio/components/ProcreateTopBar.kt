@@ -3,7 +3,8 @@ package com.example.ui.studio.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,12 +45,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.hypot
 import com.example.R
 import com.example.domain.model.ActivePopover
 import com.example.domain.model.PrimaryTool
@@ -220,9 +223,9 @@ fun ProcreateTopBar(
 
                     Spacer(Modifier.width(if (isCompactPhone) 2.dp else 4.dp))
 
-                    // Circular Color Swatch: Tap for Colors Popover, Drag onto Canvas for ColorDrop!
+                    // Circular Color Swatch: Tap for Colors Popover, Silky Stylus/Finger Drag onto Canvas for ColorDrop!
                     var swatchRootPos by remember { mutableStateOf(Offset.Zero) }
-                    var dragPos by remember { mutableStateOf(Offset.Zero) }
+                    val dragThresholdPx = with(LocalDensity.current) { 10.dp.toPx() }
                     Box(
                         modifier = Modifier
                             .size(iconSlotSize)
@@ -230,25 +233,43 @@ fun ProcreateTopBar(
                                 swatchRootPos = coords.positionInRoot()
                             }
                             .clip(CircleShape)
-                            .clickable(onClick = onToggleColor)
-                            .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = { local ->
-                                        dragPos = swatchRootPos + local
-                                        onColorDropDragStart(dragPos)
-                                    },
-                                    onDrag = { change, dragAmount ->
+                            .pointerInput(dragThresholdPx) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val startLocal = down.position
+                                    var dragging = false
+                                    var lastRootPt = swatchRootPos + startLocal
+                                    down.consume()
+
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        val currentRootPt = swatchRootPos + change.position
+                                        lastRootPt = currentRootPt
+
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            if (dragging) {
+                                                onColorDropDragEnd(currentRootPt)
+                                            } else {
+                                                onToggleColor()
+                                            }
+                                            break
+                                        }
+
+                                        val dist = hypot(
+                                            change.position.x - startLocal.x,
+                                            change.position.y - startLocal.y
+                                        )
+                                        if (!dragging && dist >= dragThresholdPx) {
+                                            dragging = true
+                                            onColorDropDragStart(currentRootPt)
+                                        } else if (dragging) {
+                                            onColorDropDragMove(currentRootPt)
+                                        }
                                         change.consume()
-                                        dragPos += dragAmount
-                                        onColorDropDragMove(dragPos)
-                                    },
-                                    onDragEnd = {
-                                        onColorDropDragEnd(dragPos)
-                                    },
-                                    onDragCancel = {
-                                        onColorDropDragEnd(Offset(-1000f, -1000f))
                                     }
-                                )
+                                }
                             }
                             .testTag("tool_color_swatch"),
                         contentAlignment = Alignment.Center
@@ -259,8 +280,8 @@ fun ProcreateTopBar(
                                 .clip(CircleShape)
                                 .background(Color(uiState.activeColorArgb))
                                 .border(
-                                    width = if (uiState.activePopover == ActivePopover.COLOR) 2.5.dp else 1.8.dp,
-                                    color = if (uiState.activePopover == ActivePopover.COLOR) ProcreateBlue else Color.White.copy(alpha = 0.85f),
+                                    width = if (uiState.activePopover == ActivePopover.COLOR || uiState.colorDrop.isDragging) 2.5.dp else 1.8.dp,
+                                    color = if (uiState.activePopover == ActivePopover.COLOR || uiState.colorDrop.isDragging) ProcreateBlue else Color.White.copy(alpha = 0.85f),
                                     shape = CircleShape
                                 )
                         )

@@ -78,6 +78,8 @@ fun ActionsWrenchPopover(
     onToggleTimeLapseReplay: () -> Unit,
     onScrubTimeLapse: (Int) -> Unit,
     onUpdatePrefs: ((StudioPrefs) -> StudioPrefs) -> Unit,
+    onOpenBackgroundStudio: () -> Unit,
+    onOpenQuickGuide: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalProcreatePalette.current
@@ -140,6 +142,7 @@ fun ActionsWrenchPopover(
                     }
 
                     ActionsTab.CANVAS -> {
+                        PopoverActionRow("Background Studio & Split Zones", onOpenBackgroundStudio, "action_bg_split_studio")
                         val guide = uiState.project.drawingGuide
                         PopoverToggleRow(
                             label = "Drawing Guide",
@@ -294,6 +297,7 @@ fun ActionsWrenchPopover(
 
                     ActionsTab.PREFS -> {
                         val p = uiState.prefs
+                        PopoverActionRow("Beginner Quick Guide (4 Interactive Tips)", onOpenQuickGuide, "action_quick_guide")
                         PopoverToggleRow("Light Interface", p.lightInterface) { on -> onUpdatePrefs { it.copy(lightInterface = on) } }
                         PopoverToggleRow("Right-hand Interface", p.rightHandInterface) { on -> onUpdatePrefs { it.copy(rightHandInterface = on) } }
                         PopoverToggleRow("Brush Cursor", p.brushCursor) { on -> onUpdatePrefs { it.copy(brushCursor = on) } }

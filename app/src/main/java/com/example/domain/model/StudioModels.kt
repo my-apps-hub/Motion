@@ -35,7 +35,10 @@ enum class ActivePopover {
     SHAPE_STUDIO,
     TEXT_STUDIO,
     MASK_EDITOR,
-    CAMERA_FX
+    CAMERA_FX,
+    BACKGROUND_STUDIO,
+    EASY_MOTION,
+    QUICK_GUIDE
 }
 
 enum class ActionsTab(val label: String) {
@@ -294,7 +297,10 @@ data class ColorDropState(
     val isDragging: Boolean = false,
     val screenX: Float = 0f,
     val screenY: Float = 0f,
+    val canvasX: Float = -1f,
+    val canvasY: Float = -1f,
     val isAdjustingThreshold: Boolean = false,
+    val hoveredSplitZoneKey: String? = null,
     val threshold: Float = 0.22f
 )
 

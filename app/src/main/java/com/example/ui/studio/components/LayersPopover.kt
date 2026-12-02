@@ -43,8 +43,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import com.example.domain.model.BackgroundMode
 import com.example.domain.model.StudioBlendMode
 import com.example.engine.bitmap.BitmapLayerStore
+import com.example.engine.bitmap.SplitCanvasEngine
 import com.example.ui.studio.DreamsUiState
 import com.example.ui.theme.LocalProcreatePalette
 import com.example.ui.theme.ProcreateBlue
@@ -70,6 +75,7 @@ fun LayersPopover(
     onDuplicateLayer: (String) -> Unit,
     onClearLayer: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
+    onOpenBackgroundStudio: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalProcreatePalette.current
@@ -217,6 +223,99 @@ fun LayersPopover(
                                 .size(24.dp)
                                 .clickable { onToggleVisibility(layer.id) }
                                 .testTag("layer_vis_${layer.id}")
+                        )
+                    }
+                }
+
+                // Dedicated Background Studio & Smart Split Row (Procreate authentic bottom background row)
+                item(key = "background_studio_row") {
+                    val bg = uiState.project.backgroundStyle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.elevated)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenBackgroundStudio)
+                            .padding(horizontal = 8.dp, vertical = 7.dp)
+                            .testTag("layers_background_studio_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Live Solid / Gradient / Split preview swatch
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp, 32.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(1.dp, palette.hairline, RoundedCornerShape(6.dp))
+                        ) {
+                            when (bg.mode) {
+                                BackgroundMode.SOLID -> Box(
+                                    Modifier.matchParentSize().background(Color(bg.solidColorArgb))
+                                )
+                                BackgroundMode.LINEAR_GRADIENT -> Box(
+                                    Modifier.matchParentSize().background(
+                                        Brush.linearGradient(bg.gradientColors.map { Color(it) })
+                                    )
+                                )
+                                BackgroundMode.RADIAL_GRADIENT -> Box(
+                                    Modifier.matchParentSize().background(
+                                        Brush.radialGradient(bg.gradientColors.map { Color(it) })
+                                    )
+                                )
+                                BackgroundMode.SPLIT_ZONES -> Canvas(Modifier.matchParentSize()) {
+                                    drawRect(Color(bg.solidColorArgb))
+                                    val zones = SplitCanvasEngine.computeSplitZones(bg.splitConfig.lines, size.width, size.height)
+                                    zones.forEach { z ->
+                                        val c = bg.splitConfig.zoneColors[z.zoneKey] ?: return@forEach
+                                        val path = androidx.compose.ui.graphics.Path().apply {
+                                            moveTo(z.vertices[0].x, z.vertices[0].y)
+                                            for (i in 1 until z.vertices.size) lineTo(z.vertices[i].x, z.vertices[i].y)
+                                            close()
+                                        }
+                                        drawPath(path, Color(c))
+                                    }
+                                    if (bg.splitConfig.showDividers) {
+                                        bg.splitConfig.lines.forEach { l ->
+                                            val seg = SplitCanvasEngine.clipInfiniteLineToCanvas(l, size.width, size.height)
+                                            if (seg != null) {
+                                                drawLine(Color(bg.splitConfig.dividerColorArgb), Offset(seg.first.x, seg.first.y), Offset(seg.second.x, seg.second.y), 1.5.dp.toPx())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.width(9.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Background Studio",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = when (bg.mode) {
+                                    BackgroundMode.SOLID -> "Solid Color · Tap to change"
+                                    BackgroundMode.LINEAR_GRADIENT -> "Linear Gradient (${bg.gradientColors.size} stops)"
+                                    BackgroundMode.RADIAL_GRADIENT -> "Radial Gradient (${bg.gradientColors.size} stops)"
+                                    BackgroundMode.SPLIT_ZONES -> "Split Zones (${bg.splitConfig.lines.size} lines)"
+                                },
+                                color = palette.textSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+
+                        Text(
+                            text = "Split / BG",
+                            color = ProcreateBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(ProcreateBlue.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }

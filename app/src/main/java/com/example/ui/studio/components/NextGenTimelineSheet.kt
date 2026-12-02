@@ -142,6 +142,10 @@ fun NextGenTimelineSheet(
     onAutoDetectBeats: () -> Unit,
     onDropBeatMarker: () -> Unit,
     onMoveTrackStart: (trackId: String, deltaFrames: Int) -> Unit,
+    onOpenEasyMotion: () -> Unit,
+    onStartDrawPath: () -> Unit,
+    onStartVisualAB: () -> Unit,
+    onOpenBackgroundStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalProcreatePalette.current
@@ -292,6 +296,10 @@ fun NextGenTimelineSheet(
                 onAutoDetectBeats = onAutoDetectBeats,
                 onDropBeatMarker = onDropBeatMarker,
                 onMoveTrackStart = onMoveTrackStart,
+                onOpenEasyMotion = onOpenEasyMotion,
+                onStartDrawPath = onStartDrawPath,
+                onStartVisualAB = onStartVisualAB,
+                onOpenBackgroundStudio = onOpenBackgroundStudio,
                 modifier = modifier
             )
         }
@@ -333,6 +341,10 @@ private fun ExpandedTimelinePanel(
     onAutoDetectBeats: () -> Unit,
     onDropBeatMarker: () -> Unit,
     onMoveTrackStart: (trackId: String, deltaFrames: Int) -> Unit,
+    onOpenEasyMotion: () -> Unit,
+    onStartDrawPath: () -> Unit,
+    onStartVisualAB: () -> Unit,
+    onOpenBackgroundStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalProcreatePalette.current
@@ -424,10 +436,17 @@ private fun ExpandedTimelinePanel(
                 color = ProcreateBlue
             )
 
-            // Context-sensitive controls: Clean Draw FBF vs Power Motion Mode
+            // Context-sensitive controls: Clean Draw FBF vs Beginner-First + Pro Motion Mode
             if (uiState.timelineWorkMode == TimelineWorkMode.DRAW_FBF) {
                 TimelinePillBtn("+ Frame", true, ProcreateBlue, onClick = { onAddFbfFrame(false) }, testTag = "fbf_add_frame_btn")
                 TimelinePillBtn("Duplicate", false, ProcreateBlue, onClick = { onAddFbfFrame(true) }, testTag = "fbf_dup_frame_btn")
+                TimelinePillBtn(
+                    label = "Split / BG",
+                    active = uiState.project.backgroundStyle.mode == com.example.domain.model.BackgroundMode.SPLIT_ZONES || uiState.editingSplitLines,
+                    accent = Color(0xFF00E5FF),
+                    onClick = onOpenBackgroundStudio,
+                    testTag = "fbf_split_bg_btn"
+                )
                 TimelinePillBtn(
                     label = "Onion",
                     active = uiState.project.onionSkin.enabled,
@@ -437,28 +456,52 @@ private fun ExpandedTimelinePanel(
                 )
                 SmallCircleIconBtn(Icons.Rounded.Tune, "Onion Settings", onClick = onOpenOnionSettings)
             } else {
+                // Beginner-first Visual Motion & Creation Strip
                 TimelinePillBtn(
-                    label = "Perform",
-                    active = uiState.isPerformRecording,
-                    accent = ProcreatePerformRed,
-                    onClick = onTogglePerform,
-                    testTag = "motion_perform_button"
+                    label = "Animate",
+                    active = uiState.activePopover == com.example.domain.model.ActivePopover.EASY_MOTION,
+                    accent = ProcreateMotionPurple,
+                    onClick = onOpenEasyMotion,
+                    testTag = "motion_easy_animate_btn"
                 )
                 TimelinePillBtn(
-                    label = if (uiState.autoKeyEnabled) "Auto-Key ON" else "Auto-Key",
-                    active = uiState.autoKeyEnabled,
-                    accent = ProcreateKeyframeGold,
-                    onClick = onToggleAutoKey,
-                    testTag = "motion_autokey_button"
+                    label = "Draw Path",
+                    active = uiState.drawPathSession != null,
+                    accent = Color(0xFF00E5FF),
+                    onClick = onStartDrawPath,
+                    testTag = "motion_draw_path_btn"
                 )
-                TimelinePillBtn("Quick Motion", false, ProcreateMotionPurple, onClick = onOpenQuickMotion, testTag = "quick_motion_button")
-                TimelinePillBtn("Easing", false, ProcreateBlue, onClick = onOpenEasingEditor, testTag = "easing_editor_button")
-                TimelinePillBtn("+ Key", false, ProcreateKeyframeGold, onClick = onAddKeyframe, testTag = "add_key_button")
-                if (uiState.selectedKeyframeId != null) {
-                    SmallCircleIconBtn(Icons.Rounded.Delete, "Delete Keyframe", bg = ProcreatePerformRed.copy(alpha = 0.2f), tint = ProcreatePerformRed, onClick = onDeleteKeyframe)
-                }
+                TimelinePillBtn(
+                    label = "A → B",
+                    active = uiState.visualABSession != null,
+                    accent = ProcreateAudioGreen,
+                    onClick = onStartVisualAB,
+                    testTag = "motion_visual_ab_btn"
+                )
                 TimelinePillBtn("+ Shape", uiState.selectedTrack?.type == TrackType.VECTOR_SHAPE, ProcreateBlue, onClick = onOpenShapeStudio, testTag = "motion_shape_btn")
                 TimelinePillBtn("+ Text", uiState.selectedTrack?.type == TrackType.TEXT, Color(0xFFFF9F0A), onClick = onOpenTextStudio, testTag = "motion_text_btn")
+                TimelinePillBtn(
+                    label = "BG / Split",
+                    active = uiState.project.backgroundStyle.mode == com.example.domain.model.BackgroundMode.SPLIT_ZONES || uiState.editingSplitLines,
+                    accent = Color(0xFF00E5FF),
+                    onClick = onOpenBackgroundStudio,
+                    testTag = "motion_split_bg_btn"
+                )
+                // Pro Motion Controls (100% preserved)
+                TimelinePillBtn(
+                    label = "Align",
+                    active = uiState.showAlignBar,
+                    accent = ProcreateBlue,
+                    onClick = onToggleAlignBar,
+                    testTag = "motion_align_toggle"
+                )
+                TimelinePillBtn(
+                    label = if (uiState.magneticSnapEnabled) "Snap ON" else "Snap",
+                    active = uiState.magneticSnapEnabled,
+                    accent = Color(0xFF00E5FF),
+                    onClick = onToggleMagneticSnap,
+                    testTag = "motion_snap_toggle"
+                )
                 TimelinePillBtn(
                     label = "Mask",
                     active = (uiState.selectedTrack?.revealMask?.type ?: RevealMaskType.NONE) != RevealMaskType.NONE || uiState.editingMaskHandles,
@@ -474,19 +517,25 @@ private fun ExpandedTimelinePanel(
                     testTag = "motion_camera_fx_btn"
                 )
                 TimelinePillBtn(
-                    label = "Align",
-                    active = uiState.showAlignBar,
-                    accent = ProcreateBlue,
-                    onClick = onToggleAlignBar,
-                    testTag = "motion_align_toggle"
+                    label = "Perform",
+                    active = uiState.isPerformRecording,
+                    accent = ProcreatePerformRed,
+                    onClick = onTogglePerform,
+                    testTag = "motion_perform_button"
                 )
                 TimelinePillBtn(
-                    label = if (uiState.magneticSnapEnabled) "Snap ON" else "Snap",
-                    active = uiState.magneticSnapEnabled,
-                    accent = Color(0xFF00E5FF),
-                    onClick = onToggleMagneticSnap,
-                    testTag = "motion_snap_toggle"
+                    label = if (uiState.autoKeyEnabled) "Auto-Key ON" else "Auto-Key",
+                    active = uiState.autoKeyEnabled,
+                    accent = ProcreateKeyframeGold,
+                    onClick = onToggleAutoKey,
+                    testTag = "motion_autokey_button"
                 )
+                TimelinePillBtn("Easing", false, ProcreateBlue, onClick = onOpenEasingEditor, testTag = "easing_editor_button")
+                TimelinePillBtn("+ Key", false, ProcreateKeyframeGold, onClick = onAddKeyframe, testTag = "add_key_button")
+                TimelinePillBtn("Quick Motion", false, ProcreateMotionPurple, onClick = onOpenQuickMotion, testTag = "quick_motion_button")
+                if (uiState.selectedKeyframeId != null) {
+                    SmallCircleIconBtn(Icons.Rounded.Delete, "Delete Keyframe", bg = ProcreatePerformRed.copy(alpha = 0.2f), tint = ProcreatePerformRed, onClick = onDeleteKeyframe)
+                }
             }
 
             TimelinePillBtn(

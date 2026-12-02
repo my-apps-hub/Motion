@@ -187,7 +187,13 @@ class BitmapLayerStore {
 
         val canvas = Canvas(output)
         if (includeBackground) {
-            canvas.drawColor(project.backgroundColorArgb.toInt())
+            SplitCanvasEngine.renderBackgroundStyle(
+                canvas = canvas,
+                style = project.backgroundStyle,
+                fallbackColorArgb = project.backgroundColorArgb,
+                width = w,
+                height = h
+            )
         }
 
         // Apply optional 2D Scene Camera Track (Pan, Zoom, Rotation + Camera Shake)

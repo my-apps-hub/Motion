@@ -69,7 +69,15 @@ import com.example.ui.studio.components.RevealMaskPopover
 import com.example.ui.studio.components.SelectionToolBar
 import com.example.ui.studio.components.ShapeStudioPopover
 import com.example.ui.studio.components.TransformToolBar
+import com.example.domain.model.BackgroundMode
 import com.example.domain.model.KeyframeEasing
+import com.example.ui.studio.components.BackgroundStudioPopover
+import com.example.ui.studio.components.BeginnerQuickGuidePopover
+import com.example.ui.studio.components.DrawMotionPathHudBar
+import com.example.ui.studio.components.EasyMotionCardPopover
+import com.example.ui.studio.components.GradientHandlesHudBar
+import com.example.ui.studio.components.SplitCanvasHudBar
+import com.example.ui.studio.components.VisualABHudBar
 import com.example.ui.theme.LocalProcreatePalette
 import com.example.ui.theme.ProcreateBlue
 import kotlin.math.abs
@@ -107,12 +115,22 @@ fun DreamsStudioScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { viewModel.importAudioFromUri(it) } }
 
-    // Handle Android system Back cleanly for popovers, Gallery, and active modal tools
-    BackHandler(enabled = uiState.activePopover != ActivePopover.NONE || uiState.secondaryMode != SecondaryMode.NONE) {
-        if (uiState.activePopover != ActivePopover.NONE) {
-            viewModel.dismissPopover()
-        } else {
-            viewModel.enforceStateGuard()
+    // Handle Android system Back cleanly for popovers, interactive HUDs, and active modal tools
+    BackHandler(
+        enabled = uiState.activePopover != ActivePopover.NONE ||
+            uiState.secondaryMode != SecondaryMode.NONE ||
+            uiState.drawPathSession != null ||
+            uiState.visualABSession != null ||
+            uiState.editingSplitLines ||
+            uiState.editingGradientHandles
+    ) {
+        when {
+            uiState.activePopover != ActivePopover.NONE -> viewModel.dismissPopover()
+            uiState.drawPathSession != null -> viewModel.cancelDrawMotionPath()
+            uiState.visualABSession != null -> viewModel.cancelVisualABMode()
+            uiState.editingSplitLines -> viewModel.toggleSplitLineEditing(false)
+            uiState.editingGradientHandles -> viewModel.toggleGradientHandleEditing(false)
+            else -> viewModel.enforceStateGuard()
         }
     }
 
@@ -166,6 +184,13 @@ fun DreamsStudioScreen(
             onMovePivot = viewModel::updateTrackPivot,
             onDragMotionPathControl = viewModel::updateMotionPathControl,
             onUpdateRevealMask = viewModel::updateSelectedRevealMask,
+            onMoveSplitLineHandle = viewModel::moveSplitLineHandle,
+            onUpdateGradientHandle = viewModel::updateGradientHandle,
+            onBeginDrawMotionPath = viewModel::beginSketchingMotionPath,
+            onAppendDrawMotionPath = viewModel::appendDrawMotionPathPoint,
+            onFinishDrawMotionPath = viewModel::finishSketchingMotionPath,
+            onDragVisualABGhost = viewModel::dragVisualABGhost,
+            onSelectVisualABGhost = viewModel::selectVisualABGhost,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -321,42 +346,103 @@ fun DreamsStudioScreen(
             }
 
             SecondaryMode.NONE -> {
-                NextGenTimelineSheet(
-                    uiState = uiState,
-                    onSetSheetMode = viewModel::setTimelineSheetMode,
-                    onSetWorkMode = viewModel::setTimelineWorkMode,
-                    onTogglePlay = viewModel::togglePlayback,
-                    onStepFrame = viewModel::stepFrame,
-                    onScrubFrame = viewModel::scrubToFrame,
-                    onAddFbfFrame = viewModel::addFbfFrame,
-                    onAdjustFrameHold = viewModel::adjustFrameHoldDuration,
-                    onToggleOnionSkin = viewModel::toggleOnionSkin,
-                    onOpenOnionSettings = { viewModel.togglePopover(ActivePopover.ONION_SETTINGS) },
-                    onToggleAutoKey = viewModel::toggleAutoKey,
-                    onTogglePerform = viewModel::togglePerformRecording,
-                    onOpenQuickMotion = { viewModel.togglePopover(ActivePopover.QUICK_MOTION) },
-                    onOpenEasingEditor = { viewModel.togglePopover(ActivePopover.EASING_EDITOR) },
-                    onCycleLoopMode = viewModel::cycleLoopMode,
-                    onAddKeyframe = viewModel::addTransformKeyframeAtPlayhead,
-                    onSelectKeyframe = viewModel::selectKeyframe,
-                    onMoveKeyframe = viewModel::moveKeyframe,
-                    onDeleteKeyframe = viewModel::deleteSelectedKeyframe,
-                    onSelectTrack = viewModel::selectTrack,
-                    onToggleTrackVis = viewModel::toggleTrackVisibility,
-                    onToggleTrackMute = viewModel::toggleTrackMute,
-                    onImportAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                    onOpenShapeStudio = { viewModel.togglePopover(ActivePopover.SHAPE_STUDIO) },
-                    onOpenTextStudio = { viewModel.togglePopover(ActivePopover.TEXT_STUDIO) },
-                    onOpenMaskEditor = { viewModel.togglePopover(ActivePopover.MASK_EDITOR) },
-                    onOpenCameraFx = { viewModel.togglePopover(ActivePopover.CAMERA_FX) },
-                    onToggleMagneticSnap = viewModel::toggleMagneticSnap,
-                    onToggleAlignBar = viewModel::toggleAlignBar,
-                    onAlignTrack = viewModel::alignSelectedTrack,
-                    onAutoDetectBeats = viewModel::autoDetectAudioBeats,
-                    onDropBeatMarker = viewModel::dropManualBeatMarker,
-                    onMoveTrackStart = viewModel::moveTrackStartFrame,
-                    modifier = Modifier.align(Alignment.BottomCenter)
-                )
+                when {
+                    uiState.drawPathSession != null -> {
+                        DrawMotionPathHudBar(
+                            session = uiState.drawPathSession!!,
+                            fps = uiState.project.fps,
+                            onUpdateOptions = viewModel::updateDrawMotionPathOptions,
+                            onCancel = viewModel::cancelDrawMotionPath,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+
+                    uiState.visualABSession != null -> {
+                        VisualABHudBar(
+                            session = uiState.visualABSession!!,
+                            fps = uiState.project.fps,
+                            onSelectGhost = viewModel::selectVisualABGhost,
+                            onSetScaleRot = viewModel::setVisualABGhostScaleRot,
+                            onSetDuration = viewModel::setVisualABDuration,
+                            onSetFeel = viewModel::setVisualABFeel,
+                            onCancel = viewModel::cancelVisualABMode,
+                            onApplyAndPlay = viewModel::commitVisualABAndPlay,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+
+                    uiState.editingSplitLines -> {
+                        SplitCanvasHudBar(
+                            uiState = uiState,
+                            onApplyPreset = { viewModel.applySplitPreset(it, openStageHandles = true) },
+                            onAddLine = viewModel::addCustomSplitLine,
+                            onToggleShowLines = {
+                                viewModel.updateSplitDividerStyle(show = !uiState.project.backgroundStyle.splitConfig.showDividers)
+                            },
+                            onBakeToLayer = viewModel::bakeSplitZonesToNewLayer,
+                            onDone = viewModel::applySplitZonesToBackground,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+
+                    uiState.editingGradientHandles -> {
+                        val isRadial = uiState.project.backgroundStyle.mode == BackgroundMode.RADIAL_GRADIENT
+                        GradientHandlesHudBar(
+                            isRadial = isRadial,
+                            onToggleRadial = {
+                                viewModel.setBackgroundGradient(
+                                    if (isRadial) BackgroundMode.LINEAR_GRADIENT else BackgroundMode.RADIAL_GRADIENT,
+                                    uiState.project.backgroundStyle.gradientColors
+                                )
+                            },
+                            onDone = { viewModel.toggleGradientHandleEditing(false) },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+
+                    else -> {
+                        NextGenTimelineSheet(
+                            uiState = uiState,
+                            onSetSheetMode = viewModel::setTimelineSheetMode,
+                            onSetWorkMode = viewModel::setTimelineWorkMode,
+                            onTogglePlay = viewModel::togglePlayback,
+                            onStepFrame = viewModel::stepFrame,
+                            onScrubFrame = viewModel::scrubToFrame,
+                            onAddFbfFrame = viewModel::addFbfFrame,
+                            onAdjustFrameHold = viewModel::adjustFrameHoldDuration,
+                            onToggleOnionSkin = viewModel::toggleOnionSkin,
+                            onOpenOnionSettings = { viewModel.togglePopover(ActivePopover.ONION_SETTINGS) },
+                            onToggleAutoKey = viewModel::toggleAutoKey,
+                            onTogglePerform = viewModel::togglePerformRecording,
+                            onOpenQuickMotion = { viewModel.togglePopover(ActivePopover.QUICK_MOTION) },
+                            onOpenEasingEditor = { viewModel.togglePopover(ActivePopover.EASING_EDITOR) },
+                            onCycleLoopMode = viewModel::cycleLoopMode,
+                            onAddKeyframe = viewModel::addTransformKeyframeAtPlayhead,
+                            onSelectKeyframe = viewModel::selectKeyframe,
+                            onMoveKeyframe = viewModel::moveKeyframe,
+                            onDeleteKeyframe = viewModel::deleteSelectedKeyframe,
+                            onSelectTrack = viewModel::selectTrack,
+                            onToggleTrackVis = viewModel::toggleTrackVisibility,
+                            onToggleTrackMute = viewModel::toggleTrackMute,
+                            onImportAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onOpenShapeStudio = { viewModel.togglePopover(ActivePopover.SHAPE_STUDIO) },
+                            onOpenTextStudio = { viewModel.togglePopover(ActivePopover.TEXT_STUDIO) },
+                            onOpenMaskEditor = { viewModel.togglePopover(ActivePopover.MASK_EDITOR) },
+                            onOpenCameraFx = { viewModel.togglePopover(ActivePopover.CAMERA_FX) },
+                            onToggleMagneticSnap = viewModel::toggleMagneticSnap,
+                            onToggleAlignBar = viewModel::toggleAlignBar,
+                            onAlignTrack = viewModel::alignSelectedTrack,
+                            onAutoDetectBeats = viewModel::autoDetectAudioBeats,
+                            onDropBeatMarker = viewModel::dropManualBeatMarker,
+                            onMoveTrackStart = viewModel::moveTrackStartFrame,
+                            onOpenEasyMotion = { viewModel.togglePopover(ActivePopover.EASY_MOTION) },
+                            onStartDrawPath = viewModel::startDrawMotionPath,
+                            onStartVisualAB = viewModel::startVisualABMode,
+                            onOpenBackgroundStudio = { viewModel.togglePopover(ActivePopover.BACKGROUND_STUDIO) },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+                }
             }
         }
 
@@ -399,6 +485,25 @@ fun DreamsStudioScreen(
                     }
                 }
             }
+            if (uiState.colorDrop.hoveredSplitZoneKey != null && !uiState.colorDrop.isAdjustingThreshold) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.barBg)
+                        .border(1.dp, Color(0xFF00E5FF), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Release to fill Split Zone cleanly",
+                        color = Color(0xFF00E5FF),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .offset {
@@ -407,10 +512,18 @@ fun DreamsStudioScreen(
                             (uiState.colorDrop.screenY - 24f).roundToInt()
                         )
                     }
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(Color(uiState.activeColorArgb))
-                    .border(3.dp, if (uiState.colorDrop.isAdjustingThreshold) ProcreateBlue else Color.White, CircleShape)
+                    .border(
+                        width = 3.5.dp,
+                        color = when {
+                            uiState.colorDrop.hoveredSplitZoneKey != null -> Color(0xFF00E5FF)
+                            uiState.colorDrop.isAdjustingThreshold -> ProcreateBlue
+                            else -> Color.White
+                        },
+                        shape = CircleShape
+                    )
             )
         }
 
@@ -449,6 +562,7 @@ fun DreamsStudioScreen(
                 onDuplicateLayer = viewModel::duplicateLayer,
                 onClearLayer = viewModel::clearLayer,
                 onDeleteLayer = viewModel::deleteLayer,
+                onOpenBackgroundStudio = { viewModel.togglePopover(ActivePopover.BACKGROUND_STUDIO) },
                 onDismiss = viewModel::dismissPopover
             )
 
@@ -478,6 +592,8 @@ fun DreamsStudioScreen(
                 onToggleTimeLapseReplay = viewModel::toggleTimeLapseReplay,
                 onScrubTimeLapse = viewModel::scrubTimeLapse,
                 onUpdatePrefs = viewModel::updatePrefs,
+                onOpenBackgroundStudio = { viewModel.togglePopover(ActivePopover.BACKGROUND_STUDIO) },
+                onOpenQuickGuide = { viewModel.togglePopover(ActivePopover.QUICK_GUIDE) },
                 onDismiss = viewModel::dismissPopover
             )
 
@@ -587,6 +703,47 @@ fun DreamsStudioScreen(
                 onToggleGlobalMotionBlur = viewModel::toggleGlobalMotionBlur,
                 onSetParent = viewModel::setTrackParent,
                 onStaggerTracks = viewModel::staggerMotionTracks,
+                onDismiss = viewModel::dismissPopover
+            )
+
+            ActivePopover.BACKGROUND_STUDIO -> BackgroundStudioPopover(
+                uiState = uiState,
+                onSetBackgroundMode = viewModel::setBackgroundMode,
+                onSetSolidColor = viewModel::setBackgroundSolidColor,
+                onSetGradient = viewModel::setBackgroundGradient,
+                onSetGradientStop = viewModel::setGradientStopColor,
+                onToggleThirdStop = viewModel::toggleGradientThirdStop,
+                onEditGradientHandles = { viewModel.toggleGradientHandleEditing(true) },
+                onApplySplitPreset = { viewModel.applySplitPreset(it, openStageHandles = true) },
+                onAddCustomSplitLine = viewModel::addCustomSplitLine,
+                onEditSplitLines = { viewModel.toggleSplitLineEditing(true) },
+                onUpdateSplitDividerStyle = viewModel::updateSplitDividerStyle,
+                onApplySplitToBackground = viewModel::applySplitZonesToBackground,
+                onBakeSplitToLayer = viewModel::bakeSplitZonesToNewLayer,
+                onDismiss = viewModel::dismissPopover
+            )
+
+            ActivePopover.EASY_MOTION -> EasyMotionCardPopover(
+                uiState = uiState,
+                onSelectTab = viewModel::setEasyMotionTab,
+                onSetDurationFrames = viewModel::setEasyMotionDuration,
+                onSetFeel = viewModel::setEasyMotionFeel,
+                onApplyPreset = viewModel::applyEasyMotionPreset,
+                onStartDrawPath = viewModel::startDrawMotionPath,
+                onStartVisualAB = viewModel::startVisualABMode,
+                onDismiss = viewModel::dismissPopover
+            )
+
+            ActivePopover.QUICK_GUIDE -> BeginnerQuickGuidePopover(
+                onTryColorDrop = { viewModel.togglePopover(ActivePopover.COLOR) },
+                onTrySplitCanvas = {
+                    viewModel.applySplitPreset(
+                        com.example.domain.model.SplitCanvasPreset.DIAGONAL,
+                        openStageHandles = true
+                    )
+                },
+                onTryDrawPath = viewModel::startDrawMotionPath,
+                onTryVisualAB = viewModel::startVisualABMode,
                 onDismiss = viewModel::dismissPopover
             )
 
